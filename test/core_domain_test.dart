@@ -2,11 +2,11 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:sing_box_gui/core/config/config_synthesizer.dart';
-import 'package:sing_box_gui/core/models/app_settings.dart';
-import 'package:sing_box_gui/core/models/profile_entry.dart';
-import 'package:sing_box_gui/core/models/proxy_node.dart';
-import 'package:sing_box_gui/core/parser/share_uri_parser.dart';
+import 'package:merdian/core/config/config_synthesizer.dart';
+import 'package:merdian/core/models/app_settings.dart';
+import 'package:merdian/core/models/profile_entry.dart';
+import 'package:merdian/core/models/proxy_node.dart';
+import 'package:merdian/core/parser/share_uri_parser.dart';
 
 void main() {
   group('ShareUriParser', () {

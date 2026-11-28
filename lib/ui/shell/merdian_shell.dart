@@ -11,18 +11,18 @@ import '../screens/logs_screen.dart';
 import '../screens/nodes_screen.dart';
 import '../screens/profiles_screen.dart';
 import '../screens/settings_screen.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
-class MeridianShell extends StatefulWidget {
-  const MeridianShell({super.key, required this.controller});
+class MerdianShell extends StatefulWidget {
+  const MerdianShell({super.key, required this.controller});
 
   final AppController controller;
 
   @override
-  State<MeridianShell> createState() => _MeridianShellState();
+  State<MerdianShell> createState() => _MerdianShellState();
 }
 
-class _MeridianShellState extends State<MeridianShell> {
+class _MerdianShellState extends State<MerdianShell> {
   int _selectedIndex = 0;
 
   Widget _buildActivePage() {
@@ -94,7 +94,7 @@ class _MeridianShellState extends State<MeridianShell> {
                 _BrandMarkIcon(color: mc.accent),
                 const SizedBox(width: 9),
                 Text(
-                  'Meridian',
+                  'Merdian',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
@@ -115,7 +115,7 @@ class _MeridianShellState extends State<MeridianShell> {
                   ),
                   child: Text(
                     ctrl.lifecycleState.label,
-                    style: MeridianTheme.mono(
+                    style: MerdianTheme.mono(
                       size: 10.5,
                       weight: FontWeight.w600,
                       color: ctrl.isConnected ? mc.signalUp : mc.inkMuted,
@@ -245,7 +245,7 @@ class _DesktopSidebar extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Meridian',
+                        'Merdian',
                         style: TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
@@ -323,7 +323,7 @@ class _DesktopSidebar extends StatelessWidget {
                     ),
                     Text(
                       ':${controller.settings.mixedPort}',
-                      style: MeridianTheme.mono(
+                      style: MerdianTheme.mono(
                         size: 11,
                         color: mc.inkMuted,
                       ),
@@ -336,14 +336,14 @@ class _DesktopSidebar extends StatelessWidget {
                   children: [
                     Text(
                       '↓ ${formatBytes(controller.currentDownBps, perSecond: true)}',
-                      style: MeridianTheme.mono(
+                      style: MerdianTheme.mono(
                         size: 11,
                         color: mc.accent,
                       ),
                     ),
                     Text(
                       '↑ ${formatBytes(controller.currentUpBps, perSecond: true)}',
-                      style: MeridianTheme.mono(
+                      style: MerdianTheme.mono(
                         size: 11,
                         color: mc.signalUp,
                       ),
@@ -421,7 +421,7 @@ class _SidebarNavButton extends StatelessWidget {
                   ),
                   child: Text(
                     badge!,
-                    style: MeridianTheme.mono(
+                    style: MerdianTheme.mono(
                       size: 10.5,
                       weight: FontWeight.w600,
                       color: selected ? mc.accent : mc.inkMuted,

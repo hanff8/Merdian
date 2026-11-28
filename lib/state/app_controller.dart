@@ -157,7 +157,7 @@ class AppController extends ChangeNotifier {
 
     _pushAppLog(
       'info',
-      'Meridian 控制台已就绪 · 驱动: ${engine.driverLabel}'
+      'Merdian 控制台已就绪 · 驱动: ${engine.driverLabel}'
       '${version.isNotEmpty ? " (sing-box $version)" : ""}',
     );
 
@@ -515,7 +515,7 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  void _pushAppLog(String level, String message, {String source = 'meridian'}) {
+  void _pushAppLog(String level, String message, {String source = 'merdian'}) {
     _localLogSeq++;
     _logs.add(
       CoreLogEntry(

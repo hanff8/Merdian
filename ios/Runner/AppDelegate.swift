@@ -4,9 +4,9 @@ import UIKit
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
-  private let channelName = "dev.meridian.singbox/vpn"
-  private let appGroupId = "group.dev.meridian.singbox"
-  private let tunnelBundleId = "dev.meridian.singbox.singBoxGui.PacketTunnel"
+  private let channelName = "dev.merdian.singbox/vpn"
+  private let appGroupId = "group.dev.merdian.singbox"
+  private let tunnelBundleId = "dev.merdian.singbox.merdian.PacketTunnel"
 
   override func application(
     _ application: UIApplication,
@@ -127,14 +127,14 @@ import UIKit
       let proto = (manager.protocolConfiguration as? NETunnelProviderProtocol)
         ?? NETunnelProviderProtocol()
       proto.providerBundleIdentifier = self.tunnelBundleId
-      proto.serverAddress = "Meridian sing-box"
+      proto.serverAddress = "Merdian sing-box"
       proto.providerConfiguration = [
         "config": config,
         "workDir": workDir
       ]
 
       manager.protocolConfiguration = proto
-      manager.localizedDescription = "Meridian"
+      manager.localizedDescription = "Merdian"
       manager.isEnabled = true
 
       manager.saveToPreferences { saveError in

@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:sing_box_gui/core/storage/storage_service.dart';
-import 'package:sing_box_gui/state/app_controller.dart';
-import 'package:sing_box_gui/ui/shell/meridian_shell.dart';
-import 'package:sing_box_gui/ui/theme/meridian_theme.dart';
+import 'package:merdian/core/storage/storage_service.dart';
+import 'package:merdian/state/app_controller.dart';
+import 'package:merdian/ui/shell/merdian_shell.dart';
+import 'package:merdian/ui/theme/merdian_theme.dart';
 
 void main() {
   testWidgets('render dashboard golden', (WidgetTester tester) async {
@@ -16,15 +16,15 @@ void main() {
     });
 
     final controller = AppController(
-      storage: StorageService(overrideBaseDir: '/tmp/meridian-golden-test'),
+      storage: StorageService(overrideBaseDir: '/tmp/merdian-golden-test'),
     );
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: MeridianTheme.build(dark: false),
-        home: MeridianShell(controller: controller),
+        theme: MerdianTheme.build(dark: false),
+        home: MerdianShell(controller: controller),
       ),
     );
     await tester.pumpAndSettle();
@@ -44,15 +44,15 @@ void main() {
     });
 
     final controller = AppController(
-      storage: StorageService(overrideBaseDir: '/tmp/meridian-golden-test-dark'),
+      storage: StorageService(overrideBaseDir: '/tmp/merdian-golden-test-dark'),
     );
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
         debugShowCheckedModeBanner: false,
-        theme: MeridianTheme.build(dark: true),
-        home: MeridianShell(controller: controller),
+        theme: MerdianTheme.build(dark: true),
+        home: MerdianShell(controller: controller),
       ),
     );
     await tester.pumpAndSettle();

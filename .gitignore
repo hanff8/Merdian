@@ -51,3 +51,6 @@ app.*.map.json
 /android/app/libs/boxcore.aar
 /ios/Frameworks/Boxcore.xcframework/
 /core/build/
+
+# Golden test failure artifacts
+/test/failures/

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/proxy_node.dart';
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 enum _NodeSortMode {
   original('默认顺序'),
@@ -109,7 +109,7 @@ class _NodesScreenState extends State<NodesScreen> {
                         const SizedBox(width: 6),
                         Text(
                           group.type,
-                          style: MeridianTheme.mono(
+                          style: MerdianTheme.mono(
                             size: 10.5,
                             color: mc.inkMuted,
                           ),
@@ -386,7 +386,7 @@ class _NodeMatrixCard extends StatelessWidget {
                                     )
                                   : Text(
                                       delayMs != null ? '$delayMs ms' : '测速',
-                                      style: MeridianTheme.mono(
+                                      style: MerdianTheme.mono(
                                         size: 11,
                                         weight: FontWeight.w600,
                                         color: mc.latencyColor(delayMs),
@@ -410,7 +410,7 @@ class _NodeMatrixCard extends StatelessWidget {
                             ),
                             child: Text(
                               protocol,
-                              style: MeridianTheme.mono(
+                              style: MerdianTheme.mono(
                                 size: 10.5,
                                 color: mc.inkSecondary,
                               ),
@@ -420,7 +420,7 @@ class _NodeMatrixCard extends StatelessWidget {
                             const SizedBox(width: 5),
                             Text(
                               feat,
-                              style: MeridianTheme.mono(
+                              style: MerdianTheme.mono(
                                 size: 10,
                                 color: mc.accent,
                               ),
@@ -433,7 +433,7 @@ class _NodeMatrixCard extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               textAlign: TextAlign.right,
-                              style: MeridianTheme.mono(
+                              style: MerdianTheme.mono(
                                 size: 10.5,
                                 color: mc.inkMuted,
                               ),

@@ -3,11 +3,11 @@
 // ignore_for_file: avoid_print
 import 'dart:io';
 
-import 'package:sing_box_gui/core/clash_api/clash_api_client.dart';
-import 'package:sing_box_gui/core/config/config_synthesizer.dart';
-import 'package:sing_box_gui/core/engine/ffi_engine.dart';
-import 'package:sing_box_gui/core/models/app_settings.dart';
-import 'package:sing_box_gui/core/models/profile_entry.dart';
+import 'package:merdian/core/clash_api/clash_api_client.dart';
+import 'package:merdian/core/config/config_synthesizer.dart';
+import 'package:merdian/core/engine/ffi_engine.dart';
+import 'package:merdian/core/models/app_settings.dart';
+import 'package:merdian/core/models/profile_entry.dart';
 
 Future<void> main() async {
   final library = Platform.isMacOS

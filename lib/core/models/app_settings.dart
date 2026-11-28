@@ -58,7 +58,7 @@ class AppSettings {
   const AppSettings({
     this.mixedPort = 7890,
     this.clashApiPort = 19090,
-    this.clashApiSecret = 'meridian-local-token',
+    this.clashApiSecret = 'merdian-local-token',
     this.routingMode = RoutingMode.rule,
     this.systemProxyEnabled = false,
     this.tunEnabled = false,
@@ -179,7 +179,7 @@ class AppSettings {
       mixedPort: (json['mixedPort'] as num?)?.toInt() ?? 7890,
       clashApiPort: (json['clashApiPort'] as num?)?.toInt() ?? 19090,
       clashApiSecret:
-          (json['clashApiSecret'] as String?) ?? 'meridian-local-token',
+          (json['clashApiSecret'] as String?) ?? 'merdian-local-token',
       routingMode: RoutingMode.fromApi(json['routingMode'] as String?),
       systemProxyEnabled: (json['systemProxyEnabled'] as bool?) ?? false,
       tunEnabled: (json['tunEnabled'] as bool?) ?? false,

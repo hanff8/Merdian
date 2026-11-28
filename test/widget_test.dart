@@ -1,28 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:sing_box_gui/core/storage/storage_service.dart';
-import 'package:sing_box_gui/state/app_controller.dart';
-import 'package:sing_box_gui/ui/shell/meridian_shell.dart';
-import 'package:sing_box_gui/ui/theme/meridian_theme.dart';
+import 'package:merdian/core/storage/storage_service.dart';
+import 'package:merdian/state/app_controller.dart';
+import 'package:merdian/ui/shell/merdian_shell.dart';
+import 'package:merdian/ui/theme/merdian_theme.dart';
 
 void main() {
-  testWidgets('Meridian shell renders the instrument console with a cold controller',
+  testWidgets('Merdian shell renders the instrument console with a cold controller',
       (WidgetTester tester) async {
     final controller = AppController(
-      storage: StorageService(overrideBaseDir: '/tmp/meridian-widget-test'),
+      storage: StorageService(overrideBaseDir: '/tmp/merdian-widget-test'),
     );
     addTearDown(controller.dispose);
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: MeridianTheme.build(dark: false),
-        home: MeridianShell(controller: controller),
+        theme: MerdianTheme.build(dark: false),
+        home: MerdianShell(controller: controller),
       ),
     );
     await tester.pump();
 
-    expect(find.text('Meridian'), findsOneWidget);
+    expect(find.text('Merdian'), findsOneWidget);
     expect(find.text('控制台'), findsOneWidget);
     expect(
       find.text('实时信号链路已建立').evaluate().isNotEmpty ||

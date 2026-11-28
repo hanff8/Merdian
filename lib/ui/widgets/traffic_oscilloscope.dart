@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../core/models/telemetry_snapshot.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 class TrafficOscilloscope extends StatelessWidget {
   const TrafficOscilloscope({
@@ -76,7 +76,7 @@ class TrafficOscilloscope extends StatelessWidget {
               const SizedBox(width: 10),
               Text(
                 '60s 采样窗口',
-                style: MeridianTheme.mono(size: 11, color: mc.inkMuted),
+                style: MerdianTheme.mono(size: 11, color: mc.inkMuted),
               ),
               const Spacer(),
               _TraceLegendDot(color: mc.accent, label: '下行'),
@@ -140,7 +140,7 @@ class TrafficOscilloscope extends StatelessWidget {
                   top: 2,
                   child: Text(
                     formatBytes(ceilingBps, perSecond: true),
-                    style: MeridianTheme.mono(size: 10, color: mc.inkMuted),
+                    style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
                   ),
                 ),
                 Positioned(
@@ -148,7 +148,7 @@ class TrafficOscilloscope extends StatelessWidget {
                   top: 76,
                   child: Text(
                     formatBytes(ceilingBps ~/ 2, perSecond: true),
-                    style: MeridianTheme.mono(size: 10, color: mc.inkMuted),
+                    style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
                   ),
                 ),
                 Positioned(
@@ -156,7 +156,7 @@ class TrafficOscilloscope extends StatelessWidget {
                   bottom: 2,
                   child: Text(
                     '0 B/s',
-                    style: MeridianTheme.mono(size: 10, color: mc.inkMuted),
+                    style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
                   ),
                 ),
               ],
@@ -231,7 +231,7 @@ class _MetricReadoutTile extends StatelessWidget {
           const SizedBox(height: 3),
           Text(
             value,
-            style: MeridianTheme.mono(
+            style: MerdianTheme.mono(
               size: 13.5,
               weight: FontWeight.w600,
               color: accentColor ?? mc.inkPrimary,

@@ -8,7 +8,7 @@ import "C"
 import (
 	"unsafe"
 
-	"dev.meridian.singbox/core/bridge"
+	"dev.merdian.singbox/core/bridge"
 )
 
 //export BoxVersion

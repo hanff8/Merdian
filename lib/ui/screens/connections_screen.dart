@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 class ConnectionsScreen extends StatefulWidget {
   const ConnectionsScreen({super.key, required this.controller});
@@ -79,7 +79,7 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
                     ),
                     child: Text(
                       '活动 ${filtered.length} / 总计 ${all.length}',
-                      style: MeridianTheme.mono(
+                      style: MerdianTheme.mono(
                         size: 11.5,
                         color: mc.inkSecondary,
                       ),
@@ -175,7 +175,7 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
                                     ),
                                     child: Text(
                                       item.network,
-                                      style: MeridianTheme.mono(
+                                      style: MerdianTheme.mono(
                                         size: 10.5,
                                         weight: FontWeight.w700,
                                         color: isUdp ? mc.warning : mc.accent,
@@ -193,7 +193,7 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
                                           item.destination,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: MeridianTheme.mono(
+                                          style: MerdianTheme.mono(
                                             size: 12.5,
                                             weight: FontWeight.w600,
                                             color: mc.inkPrimary,
@@ -239,14 +239,14 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
                                       children: [
                                         Text(
                                           '↓ ${formatBytes(item.downloadBytes)}  ↑ ${formatBytes(item.uploadBytes)}',
-                                          style: MeridianTheme.mono(
+                                          style: MerdianTheme.mono(
                                             size: 11,
                                             color: mc.inkPrimary,
                                           ),
                                         ),
                                         Text(
                                           _formatAge(item.startTime),
-                                          style: MeridianTheme.mono(
+                                          style: MerdianTheme.mono(
                                             size: 10.5,
                                             color: mc.inkMuted,
                                           ),

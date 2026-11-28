@@ -3,26 +3,26 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import 'state/app_controller.dart';
-import 'ui/shell/meridian_shell.dart';
-import 'ui/theme/meridian_theme.dart';
+import 'ui/shell/merdian_shell.dart';
+import 'ui/theme/merdian_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final controller = AppController();
   await controller.initialize();
-  runApp(MeridianApp(controller: controller));
+  runApp(MerdianApp(controller: controller));
 }
 
-class MeridianApp extends StatefulWidget {
-  const MeridianApp({super.key, required this.controller});
+class MerdianApp extends StatefulWidget {
+  const MerdianApp({super.key, required this.controller});
 
   final AppController controller;
 
   @override
-  State<MeridianApp> createState() => _MeridianAppState();
+  State<MerdianApp> createState() => _MerdianAppState();
 }
 
-class _MeridianAppState extends State<MeridianApp> {
+class _MerdianAppState extends State<MerdianApp> {
   AppLifecycleListener? _lifecycleListener;
 
   @override
@@ -51,12 +51,12 @@ class _MeridianAppState extends State<MeridianApp> {
       builder: (context, _) {
         final dark = widget.controller.settings.darkMode;
         return MaterialApp(
-          title: 'Meridian',
+          title: 'Merdian',
           debugShowCheckedModeBanner: false,
-          theme: MeridianTheme.build(dark: false),
-          darkTheme: MeridianTheme.build(dark: true),
+          theme: MerdianTheme.build(dark: false),
+          darkTheme: MerdianTheme.build(dark: true),
           themeMode: dark ? ThemeMode.dark : ThemeMode.light,
-          home: MeridianShell(controller: widget.controller),
+          home: MerdianShell(controller: widget.controller),
         );
       },
     );

@@ -1,5 +1,5 @@
-name: sing_box_gui
-description: "Meridian — Cross-platform desktop & mobile GUI client for sing-box."
+name: merdian
+description: "Merdian — Cross-platform desktop & mobile GUI client for sing-box."
 publish_to: 'none'
 version: 1.0.0+1
 

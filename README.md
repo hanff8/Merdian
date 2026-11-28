@@ -1,6 +1,6 @@
-# Meridian — 跨平台 sing-box GUI 客户端
+# Merdian — 跨平台 sing-box GUI 客户端
 
-Meridian 是一个基于 **Flutter 3.38 + Go 1.27** 的 sing-box v1.14.6 图形客户端，目标是覆盖 macOS、Windows、Linux、Android 与 iOS，提供订阅管理、节点测速、实时流量/连接/日志监控、系统代理与 TUN 开关。
+Merdian 是一个基于 **Flutter 3.38 + Go 1.27** 的 sing-box v1.14.6 图形客户端，目标是覆盖 macOS、Windows、Linux、Android 与 iOS，提供订阅管理、节点测速、实时流量/连接/日志监控、系统代理与 TUN 开关。
 
 核心设计是 **混合内核 + 统一控制面**：
 
@@ -54,7 +54,7 @@ flutter run -d macos
 
 # 4. 构建发布/调试包
 flutter build macos --debug
-build/macos/Build/Products/Debug/Meridian.app
+build/macos/Build/Products/Debug/Merdian.app
 ```
 
 移动内核（按需）：
@@ -92,9 +92,9 @@ dart run tool/ffi_smoke.dart
 - TUN 模式在 macOS 需要管理员权限；非 root 环境会自动回滚到普通代理模式。Android/iOS TUN 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
 - iOS `PacketTunnelProvider`、`Boxcore.xcframework` 与 App Group 已接入 `ios/Runner.xcodeproj`，`flutter build ios --debug --no-codesign` 可生成含 `PacketTunnel.appex` 的应用包；真机 VPN 授权与签名配置仍需在 Apple Developer 账号下最终验证。本机未安装 CocoaPods，项目未使用任何依赖 Pod 的插件。
 - Golden 截图测试使用 Flutter 测试字体，中文会显示为方块；真机/桌面应用使用系统字体，中文正常。
-- 测试环境中 `Directory.systemTemp.createTemp()` 在 `testWidgets` 内会挂起，Widget/Golden 测试改用固定 `/tmp/meridian-*` 目录。
+- 测试环境中 `Directory.systemTemp.createTemp()` 在 `testWidgets` 内会挂起，Widget/Golden 测试改用固定 `/tmp/merdian-*` 目录。
 - `github.com/sagernet/gomobile` 的 `gomobile bind` 在调用 `gobind` 时只传递 `GOOS`/`CGO_ENABLED`，会丢失 `GOPATH`/`GOMODCACHE` 导致 `unable to import bind`。本机已在 `/tmp/gomobile-patched` 将 `cmd/gomobile/bind_iosapp.go` 与 `bind_androidapp.go` 的 `cmd.Env` 改为从 `os.Environ()` 继承后重建 `~/go/bin/gomobile`。换机器构建移动端前需要同样处理。
 
 ## 设计语言
 
-Meridian 采用「仪器控制台」视觉：冷色铝合金浅色画布（`#EEF2F6`）与深色航海底色（`#0B111B`），信号蓝（`#0F62FE` / `#3B82F6`）作为唯一强强调色；表格数字统一使用等宽 tabular figures。首页的 **信号链路（Inbound → Router → Outbound）** 与 **双通道吞吐示波器** 是视觉与信息中心。
+Merdian 采用「仪器控制台」视觉：冷色铝合金浅色画布（`#EEF2F6`）与深色航海底色（`#0B111B`），信号蓝（`#0F62FE` / `#3B82F6`）作为唯一强强调色；表格数字统一使用等宽 tabular figures。首页的 **信号链路（Inbound → Router → Outbound）** 与 **双通道吞吐示波器** 是视觉与信息中心。

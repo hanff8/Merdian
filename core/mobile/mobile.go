@@ -1,7 +1,7 @@
 package boxmobile
 
 import (
-	"dev.meridian.singbox/core/bridge"
+	"dev.merdian.singbox/core/bridge"
 )
 
 // Version returns the embedded sing-box core version.

@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 class SignalConduitCard extends StatefulWidget {
   const SignalConduitCard({
@@ -138,7 +138,7 @@ class _SignalConduitCardState extends State<SignalConduitCard>
                 child: Text(
                   '${ctrl.engineStatus.driverName}'
                   '${version.isNotEmpty ? " · v$version" : ""}',
-                  style: MeridianTheme.mono(size: 11, color: mc.inkSecondary),
+                  style: MerdianTheme.mono(size: 11, color: mc.inkSecondary),
                 ),
               ),
               const Spacer(),
@@ -148,7 +148,7 @@ class _SignalConduitCardState extends State<SignalConduitCard>
               ),
               Text(
                 _formatUptime(),
-                style: MeridianTheme.mono(
+                style: MerdianTheme.mono(
                   size: 12.5,
                   weight: FontWeight.w600,
                   color: connected ? mc.inkPrimary : mc.inkMuted,
@@ -324,7 +324,7 @@ class _ConduitStageBox extends StatelessWidget {
                 ),
                 child: Text(
                   badgeText,
-                  style: MeridianTheme.mono(
+                  style: MerdianTheme.mono(
                     size: 10.5,
                     weight: FontWeight.w600,
                     color: badgeColor ?? mc.inkSecondary,
@@ -338,7 +338,7 @@ class _ConduitStageBox extends StatelessWidget {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: MeridianTheme.tabular(
+            style: MerdianTheme.tabular(
               size: 14.5,
               weight: FontWeight.w700,
               color: mc.inkPrimary,

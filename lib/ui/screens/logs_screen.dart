@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 class LogsScreen extends StatefulWidget {
   const LogsScreen({super.key, required this.controller});
@@ -19,7 +19,7 @@ class _LogsScreenState extends State<LogsScreen> {
   String _keyword = '';
   final DateFormat _timeFmt = DateFormat('HH:mm:ss');
 
-  Color _colorForLevel(String level, MeridianColors mc) {
+  Color _colorForLevel(String level, MerdianColors mc) {
     final l = level.toLowerCase();
     if (l.contains('err') || l.contains('fatal') || l.contains('panic')) {
       return mc.danger;
@@ -156,7 +156,7 @@ class _LogsScreenState extends State<LogsScreen> {
                             children: [
                               Text(
                                 _timeFmt.format(log.timestamp),
-                                style: MeridianTheme.mono(
+                                style: MerdianTheme.mono(
                                   size: 11.5,
                                   color: mc.inkMuted,
                                 ),
@@ -166,7 +166,7 @@ class _LogsScreenState extends State<LogsScreen> {
                                 width: 50,
                                 child: Text(
                                   log.level.toUpperCase(),
-                                  style: MeridianTheme.mono(
+                                  style: MerdianTheme.mono(
                                     size: 11,
                                     weight: FontWeight.w700,
                                     color: lvlColor,
@@ -177,7 +177,7 @@ class _LogsScreenState extends State<LogsScreen> {
                               Expanded(
                                 child: SelectableText(
                                   log.message,
-                                  style: MeridianTheme.mono(
+                                  style: MerdianTheme.mono(
                                     size: 11.8,
                                     color: mc.inkPrimary,
                                   ),
@@ -186,7 +186,7 @@ class _LogsScreenState extends State<LogsScreen> {
                               const SizedBox(width: 8),
                               Text(
                                 log.source,
-                                style: MeridianTheme.mono(
+                                style: MerdianTheme.mono(
                                   size: 10.5,
                                   color: mc.inkMuted,
                                 ),

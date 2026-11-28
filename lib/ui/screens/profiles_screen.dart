@@ -5,7 +5,7 @@ import 'package:intl/intl.dart';
 import '../../core/models/profile_entry.dart';
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 class ProfilesScreen extends StatefulWidget {
   const ProfilesScreen({super.key, required this.controller});
@@ -197,7 +197,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                   TextField(
                     controller: contentCtrl,
                     maxLines: 9,
-                    style: MeridianTheme.mono(size: 12, color: mc.inkPrimary),
+                    style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
                     decoration: const InputDecoration(
                       alignLabelWithHint: true,
                       labelText: '每行一条分享链接 (vless://, hy2://, vmess://, ss://, trojan://) 或完整 JSON',
@@ -285,7 +285,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                   TextField(
                     controller: editorCtrl,
                     maxLines: 16,
-                    style: MeridianTheme.mono(size: 11.8, color: mc.inkPrimary),
+                    style: MerdianTheme.mono(size: 11.8, color: mc.inkPrimary),
                   ),
                   if (checkStatus != null) ...[
                     const SizedBox(height: 10),
@@ -468,7 +468,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                             ),
                             child: Text(
                               isActive ? '当前启用 · ${entry.kind.label}' : entry.kind.label,
-                              style: MeridianTheme.mono(
+                              style: MerdianTheme.mono(
                                 size: 11,
                                 color: isActive ? mc.accent : mc.inkSecondary,
                               ),
@@ -483,14 +483,14 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                         children: [
                           Text(
                             '节点数量: ${entry.nodes.length}',
-                            style: MeridianTheme.mono(
+                            style: MerdianTheme.mono(
                               size: 12,
                               color: mc.inkSecondary,
                             ),
                           ),
                           Text(
                             '更新时间: ${dateFmt.format(entry.updatedAt)}',
-                            style: MeridianTheme.mono(
+                            style: MerdianTheme.mono(
                               size: 12,
                               color: mc.inkMuted,
                             ),
@@ -500,7 +500,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                               entry.subscriptionUrl,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: MeridianTheme.mono(
+                              style: MerdianTheme.mono(
                                 size: 11.5,
                                 color: mc.inkMuted,
                               ),
@@ -525,7 +525,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                           children: [
                             Text(
                               '已用 ${formatBytes(quota.usedBytes)} / 总计 ${formatBytes(quota.totalBytes)}',
-                              style: MeridianTheme.mono(
+                              style: MerdianTheme.mono(
                                 size: 11.5,
                                 color: mc.inkSecondary,
                               ),
@@ -534,7 +534,7 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
                             if (quota.expireDate != null)
                               Text(
                                 '到期 ${DateFormat('yyyy-MM-dd').format(quota.expireDate!)}',
-                                style: MeridianTheme.mono(
+                                style: MerdianTheme.mono(
                                   size: 11.5,
                                   color: mc.inkMuted,
                                 ),

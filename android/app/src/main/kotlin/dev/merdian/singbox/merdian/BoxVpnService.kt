@@ -1,4 +1,4 @@
-package dev.meridian.singbox.sing_box_gui
+package dev.merdian.singbox.merdian
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -66,13 +66,13 @@ object BoxMobileCore {
 
 class BoxVpnService : VpnService() {
     companion object {
-        const val ACTION_START = "dev.meridian.singbox.START_VPN"
-        const val ACTION_RELOAD = "dev.meridian.singbox.RELOAD_VPN"
-        const val ACTION_STOP = "dev.meridian.singbox.STOP_VPN"
+        const val ACTION_START = "dev.merdian.singbox.START_VPN"
+        const val ACTION_RELOAD = "dev.merdian.singbox.RELOAD_VPN"
+        const val ACTION_STOP = "dev.merdian.singbox.STOP_VPN"
         const val EXTRA_CONFIG = "config_json"
         const val EXTRA_WORKDIR = "work_dir"
 
-        private const val CHANNEL_ID = "meridian_vpn_channel"
+        private const val CHANNEL_ID = "merdian_vpn_channel"
         private const val NOTIFICATION_ID = 1042
 
         @Volatile
@@ -106,7 +106,7 @@ class BoxVpnService : VpnService() {
             ACTION_START -> {
                 val cfg = intent.getStringExtra(EXTRA_CONFIG) ?: return START_NOT_STICKY
                 val workDir = intent.getStringExtra(EXTRA_WORKDIR) ?: filesDir.absolutePath
-                startForeground(NOTIFICATION_ID, buildNotification("Meridian 隧道运行中"))
+                startForeground(NOTIFICATION_ID, buildNotification("Merdian 隧道运行中"))
                 startTunnelInternal(cfg, workDir)
                 return START_STICKY
             }
@@ -121,7 +121,7 @@ class BoxVpnService : VpnService() {
 
             // Exclude our own app from VPN capture so sing-box outbound sockets bypass TUN loop
             val builder = Builder()
-                .setSession("Meridian")
+                .setSession("Merdian")
                 .setMtu(9000)
                 .addAddress("172.19.0.1", 30)
                 .addAddress("fdfe:dcba:9876::1", 126)
@@ -233,7 +233,7 @@ class BoxVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Meridian VPN 服务",
+                "Merdian VPN 服务",
                 NotificationManager.IMPORTANCE_LOW
             )
             manager.createNotificationChannel(channel)
@@ -254,7 +254,7 @@ class BoxVpnService : VpnService() {
         }
 
         return builder
-            .setContentTitle("Meridian")
+            .setContentTitle("Merdian")
             .setContentText(contentText)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentIntent(pendingIntent)

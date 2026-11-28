@@ -11,7 +11,7 @@ class StorageService {
   StorageService({String? overrideBaseDir}) : _overrideBaseDir = overrideBaseDir;
 
   static const MethodChannel _mobileChannel = MethodChannel(
-    'dev.meridian.singbox/vpn',
+    'dev.merdian.singbox/vpn',
   );
 
   final String? _overrideBaseDir;
@@ -33,23 +33,23 @@ class StorageService {
         );
         dirPath = (nativeDir != null && nativeDir.isNotEmpty)
             ? nativeDir
-            : '${Directory.systemTemp.path}/dev.meridian.singbox';
+            : '${Directory.systemTemp.path}/dev.merdian.singbox';
       } catch (_) {
-        dirPath = '${Directory.systemTemp.path}/dev.meridian.singbox';
+        dirPath = '${Directory.systemTemp.path}/dev.merdian.singbox';
       }
     } else if (Platform.isMacOS) {
       final home = Platform.environment['HOME'] ?? Directory.current.path;
-      dirPath = '$home/Library/Application Support/dev.meridian.singbox';
+      dirPath = '$home/Library/Application Support/dev.merdian.singbox';
     } else if (Platform.isWindows) {
       final appData =
           Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
-      dirPath = '$appData\\dev.meridian.singbox';
+      dirPath = '$appData\\dev.merdian.singbox';
     } else {
       final xdg = Platform.environment['XDG_DATA_HOME'];
       final home = Platform.environment['HOME'] ?? Directory.current.path;
       dirPath = (xdg != null && xdg.isNotEmpty)
-          ? '$xdg/dev.meridian.singbox'
-          : '$home/.local/share/dev.meridian.singbox';
+          ? '$xdg/dev.merdian.singbox'
+          : '$home/.local/share/dev.merdian.singbox';
     }
 
     await Directory('$dirPath/runtime').create(recursive: true);
@@ -138,11 +138,11 @@ class StorageService {
 
   Future<List<ProfileEntry>> _seedStarterProfiles() async {
     const starterPayload = '''
-vless://7c8d9e0f-1a2b-4c3d-8e9f-0a1b2c3d4e5f@hk-eqx-01.meridian.example:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.cloudflare.com&fp=chrome&pbk=mK7vR2xP9qL4wN8zB5tY1cF6hJ3dG0sA7uE2iO4pQ8A&sid=6ba85179e30d4fc2#香港%20Equinix%20Reality%2001
-hysteria2://meridian-hy2-secret@tyo-bbix-02.meridian.example:8443?sni=tyo-bbix-02.meridian.example&alpn=h3#东京%20BBIX%20Hysteria2
-trojan://meridian-trojan-pass@sgp-ntt-01.meridian.example:443?security=tls&sni=sgp-ntt-01.meridian.example&type=ws&path=%2Fws-stream&host=sgp-ntt-01.meridian.example#新加坡%20NTT%20Trojan
-ss://YWVzLTI1Ni1nY206bWVyaWRpYW4tc3MtMjU2LWtleQ@lax-cn2-01.meridian.example:8388#洛杉矶%20GIA%20Shadowsocks
-vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.meridian.example:443?encryption=none&security=tls&sni=fra-decix-01.meridian.example&type=grpc&serviceName=meridian-tun#法兰克福%20DE-CIX%20gRPC
+vless://7c8d9e0f-1a2b-4c3d-8e9f-0a1b2c3d4e5f@hk-eqx-01.merdian.example:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.cloudflare.com&fp=chrome&pbk=mK7vR2xP9qL4wN8zB5tY1cF6hJ3dG0sA7uE2iO4pQ8A&sid=6ba85179e30d4fc2#香港%20Equinix%20Reality%2001
+hysteria2://merdian-hy2-secret@tyo-bbix-02.merdian.example:8443?sni=tyo-bbix-02.merdian.example&alpn=h3#东京%20BBIX%20Hysteria2
+trojan://merdian-trojan-pass@sgp-ntt-01.merdian.example:443?security=tls&sni=sgp-ntt-01.merdian.example&type=ws&path=%2Fws-stream&host=sgp-ntt-01.merdian.example#新加坡%20NTT%20Trojan
+ss://YWVzLTI1Ni1nY206bWVyaWRpYW4tc3MtMjU2LWtleQ@lax-cn2-01.merdian.example:8388#洛杉矶%20GIA%20Shadowsocks
+vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?encryption=none&security=tls&sni=fra-decix-01.merdian.example&type=grpc&serviceName=merdian-tun#法兰克福%20DE-CIX%20gRPC
 ''';
 
     final parsed = ShareUriParser.parsePayload(starterPayload);

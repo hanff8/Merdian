@@ -6,7 +6,7 @@ import '../../core/engine/ffi_engine.dart';
 import '../../core/engine/subprocess_engine.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -223,12 +223,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 const SizedBox(height: 10),
                 Text(
                   '内嵌动态库检测: ${detectedFfi ?? "未找到 (可通过 ./scripts/build_core.sh 构建)"}',
-                  style: MeridianTheme.mono(size: 11.5, color: mc.inkSecondary),
+                  style: MerdianTheme.mono(size: 11.5, color: mc.inkSecondary),
                 ),
                 const SizedBox(height: 3),
                 Text(
                   '外部可执行文件: ${detectedBin ?? "PATH 中未检测到 sing-box"}',
-                  style: MeridianTheme.mono(size: 11.5, color: mc.inkMuted),
+                  style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
                 ),
                 const SizedBox(height: 12),
                 Row(

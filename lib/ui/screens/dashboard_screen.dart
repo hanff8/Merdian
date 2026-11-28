@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
-import '../theme/meridian_theme.dart';
+import '../theme/merdian_theme.dart';
 import '../widgets/signal_conduit_card.dart';
 import '../widgets/traffic_oscilloscope.dart';
 
@@ -89,12 +89,12 @@ class DashboardScreen extends StatelessWidget {
             children: [
               Text(
                 '本地监听 Mixed 127.0.0.1:${settings.mixedPort}',
-                style: MeridianTheme.mono(size: 11.5, color: mc.inkMuted),
+                style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
               ),
               const SizedBox(width: 16),
               Text(
                 'Clash API ${settings.clashApiAddress}',
-                style: MeridianTheme.mono(size: 11.5, color: mc.inkMuted),
+                style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
               ),
             ],
           ),
@@ -413,7 +413,7 @@ class _QuickNodesDeck extends StatelessWidget {
               const SizedBox(width: 8),
               Text(
                 '共 ${nodes.length} 个端点',
-                style: MeridianTheme.mono(size: 11.5, color: mc.inkMuted),
+                style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
               ),
               const Spacer(),
               OutlinedButton.icon(
@@ -576,7 +576,7 @@ class _QuickNodeChip extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   '$delayMs ms',
-                  style: MeridianTheme.mono(
+                  style: MerdianTheme.mono(
                     size: 11,
                     weight: FontWeight.w600,
                     color: mc.latencyColor(delayMs),
