@@ -87,13 +87,26 @@ dart run tool/ffi_smoke.dart
 
 已验证结果（2026-11-28）：Go 集成测试通过；`flutter analyze` 无问题；9 项 Flutter 测试（6 项核心领域单测 + Widget + 双 Golden）全部通过；`dart run tool/ffi_smoke.dart` 输出核心版本 1.14.6、Clash API 分组 `proxy, GLOBAL`、捕获 6 条核心日志；`flutter build macos --debug`、`flutter build ios --debug --no-codesign`、`flutter build apk --debug` 均构建成功，iOS 产物包含 `PacketTunnel.appex` 与 `Boxcore.framework`。
 
+## GitHub Actions 出包
+
+`.github/workflows/build.yml` 在 push 到 `main`、推送 `v*` 标签、PR 或手动触发时构建四个产物：
+
+| 产物 | Runner | 说明 |
+| --- | --- | --- |
+| `Merdian-android.apk` | ubuntu-latest | JDK 17 + Android SDK/NDK，自动 patch gomobile 后构建 AAR 与 release APK |
+| `Merdian-macos-<arch>.dmg` | macos-latest | 构建 dylib 与 release app，用 `hdiutil` 打包 DMG |
+| `Merdian-windows-x64.msi` | windows-latest | MinGW 构建 DLL，WiX Toolset 打包 MSI |
+| `Merdian-setup.exe` | windows-latest | Inno Setup 打包可安装 EXE |
+
+产物会作为 workflow artifacts 上传；推送 `v*` 标签时 release job 会把 APK/DMG/MSI/EXE 附加到对应 GitHub Release。
+
 ## 已知限制
 
 - TUN 模式在 macOS 需要管理员权限；非 root 环境会自动回滚到普通代理模式。Android/iOS TUN 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
 - iOS `PacketTunnelProvider`、`Boxcore.xcframework` 与 App Group 已接入 `ios/Runner.xcodeproj`，`flutter build ios --debug --no-codesign` 可生成含 `PacketTunnel.appex` 的应用包；真机 VPN 授权与签名配置仍需在 Apple Developer 账号下最终验证。本机未安装 CocoaPods，项目未使用任何依赖 Pod 的插件。
 - Golden 截图测试使用 Flutter 测试字体，中文会显示为方块；真机/桌面应用使用系统字体，中文正常。
 - 测试环境中 `Directory.systemTemp.createTemp()` 在 `testWidgets` 内会挂起，Widget/Golden 测试改用固定 `/tmp/merdian-*` 目录。
-- `github.com/sagernet/gomobile` 的 `gomobile bind` 在调用 `gobind` 时只传递 `GOOS`/`CGO_ENABLED`，会丢失 `GOPATH`/`GOMODCACHE` 导致 `unable to import bind`。本机已在 `/tmp/gomobile-patched` 将 `cmd/gomobile/bind_iosapp.go` 与 `bind_androidapp.go` 的 `cmd.Env` 改为从 `os.Environ()` 继承后重建 `~/go/bin/gomobile`。换机器构建移动端前需要同样处理。
+- `github.com/sagernet/gomobile` 的 `gomobile bind` 在调用 `gobind` 时只传递 `GOOS`/`CGO_ENABLED`，会丢失 `GOPATH`/`GOMODCACHE` 导致 `unable to import bind`。本机已在 `/tmp/gomobile-patched` 将 `cmd/gomobile/bind_iosapp.go` 与 `bind_androidapp.go` 的 `cmd.Env` 改为从 `os.Environ()` 继承后重建 `~/go/bin/gomobile`；CI 中由 `scripts/ci_patch_gomobile.sh` 自动完成同样处理。换机器手动构建移动端前也需执行该脚本。
 
 ## 设计语言
 
