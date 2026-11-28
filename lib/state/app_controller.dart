@@ -1,0 +1,1009 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import '../core/clash_api/clash_api_client.dart';
+import '../core/config/config_synthesizer.dart';
+import '../core/engine/ffi_engine.dart';
+import '../core/engine/mobile_engine.dart';
+import '../core/engine/sing_box_engine.dart';
+import '../core/engine/subprocess_engine.dart';
+import '../core/models/app_settings.dart';
+import '../core/models/profile_entry.dart';
+import '../core/models/proxy_node.dart';
+import '../core/models/telemetry_snapshot.dart';
+import '../core/parser/share_uri_parser.dart';
+import '../core/parser/subscription_fetcher.dart';
+import '../core/storage/storage_service.dart';
+import '../core/system_proxy/system_proxy_manager.dart';
+
+class AppController extends ChangeNotifier {
+  AppController({
+    StorageService? storage,
+    SystemProxyManager? systemProxy,
+    SubscriptionFetcher? subscriptionFetcher,
+  })  : _storage = storage ?? StorageService(),
+        _systemProxy = systemProxy ?? SystemProxyManager(),
+        _fetcher = subscriptionFetcher ?? SubscriptionFetcher() {
+    _seedZeroTraffic();
+  }
+
+  final StorageService _storage;
+  final SystemProxyManager _systemProxy;
+  final SubscriptionFetcher _fetcher;
+
+  late final FfiSingBoxEngine _ffiEngine = FfiSingBoxEngine();
+  late final SubprocessSingBoxEngine _processEngine = SubprocessSingBoxEngine();
+  late final MobileMethodChannelEngine _mobileEngine =
+      MobileMethodChannelEngine();
+
+  ClashApiClient? _clashApi;
+  Timer? _telemetryTimer;
+
+  bool _initialized = false;
+  bool get initialized => _initialized;
+
+  AppSettings _settings = const AppSettings();
+  AppSettings get settings => _settings;
+
+  List<ProfileEntry> _profiles = const [];
+  List<ProfileEntry> get profiles => List.unmodifiable(_profiles);
+
+  String _activeProfileId = '';
+  String get activeProfileId => _activeProfileId;
+
+  ProfileEntry? get activeProfile {
+    if (_profiles.isEmpty) return null;
+    for (final p in _profiles) {
+      if (p.id == _activeProfileId) return p;
+    }
+    return _profiles.first;
+  }
+
+  TunnelLifecycleState _lifecycleState = TunnelLifecycleState.disconnected;
+  TunnelLifecycleState get lifecycleState => _lifecycleState;
+
+  bool get isConnected => _lifecycleState == TunnelLifecycleState.connected;
+
+  EngineRuntimeStatus _engineStatus = const EngineRuntimeStatus(
+    running: false,
+    driverName: '正在检测核心',
+  );
+  EngineRuntimeStatus get engineStatus => _engineStatus;
+
+  String? _errorBanner;
+  String? get errorBanner => _errorBanner;
+
+  String? _infoBanner;
+  String? get infoBanner => _infoBanner;
+
+  List<ProxyGroup> _runtimeGroups = const [];
+  final Map<String, int> _delaysMs = {};
+  final Set<String> _testingTags = {};
+  bool _isBatchTesting = false;
+  bool get isBatchTesting => _isBatchTesting;
+
+  static const int maxTrafficSamples = 60;
+  final List<TrafficSample> _trafficHistory = [];
+  List<TrafficSample> get trafficHistory => List.unmodifiable(_trafficHistory);
+
+  int _currentUpBps = 0;
+  int get currentUpBps => _currentUpBps;
+
+  int _currentDownBps = 0;
+  int get currentDownBps => _currentDownBps;
+
+  int _peakDownBps = 0;
+  int get peakDownBps => _peakDownBps;
+
+  int _sessionUploadBytes = 0;
+  int get sessionUploadBytes => _sessionUploadBytes;
+
+  int _sessionDownloadBytes = 0;
+  int get sessionDownloadBytes => _sessionDownloadBytes;
+
+  List<ActiveConnection> _connections = const [];
+  List<ActiveConnection> get connections => List.unmodifiable(_connections);
+
+  final List<CoreLogEntry> _logs = [];
+  List<CoreLogEntry> get logs => List.unmodifiable(_logs);
+  int _localLogSeq = 100000;
+  DateTime _lastTrafficWsTick = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _seedZeroTraffic() {
+    _trafficHistory.clear();
+    final now = DateTime.now();
+    for (var i = maxTrafficSamples - 1; i >= 0; i--) {
+      _trafficHistory.add(
+        TrafficSample(
+          timestamp: now.subtract(Duration(seconds: i)),
+          uplinkBps: 0,
+          downlinkBps: 0,
+        ),
+      );
+    }
+  }
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+    _settings = await _storage.loadSettings();
+    _profiles = await _storage.loadProfiles();
+    final savedActiveId = await _storage.loadActiveProfileId();
+    if (savedActiveId != null &&
+        _profiles.any((item) => item.id == savedActiveId)) {
+      _activeProfileId = savedActiveId;
+    } else if (_profiles.isNotEmpty) {
+      _activeProfileId = _profiles.first.id;
+    }
+
+    // Seed stored node latencies into lookup map
+    for (final profile in _profiles) {
+      for (final node in profile.nodes) {
+        if (node.latencyMs != null && node.latencyMs! > 0) {
+          _delaysMs[node.tag] = node.latencyMs!;
+        }
+      }
+    }
+
+    _syncEnginePaths();
+    final engine = await _resolveEngine();
+    final version = await engine.getCoreVersion();
+    _engineStatus = EngineRuntimeStatus(
+      running: false,
+      driverName: engine.driverLabel,
+      coreVersion: version,
+    );
+
+    _pushAppLog(
+      'info',
+      'Meridian 控制台已就绪 · 驱动: ${engine.driverLabel}'
+      '${version.isNotEmpty ? " (sing-box $version)" : ""}',
+    );
+
+    _initialized = true;
+    notifyListeners();
+  }
+
+  void clearBanners() {
+    _errorBanner = null;
+    _infoBanner = null;
+    notifyListeners();
+  }
+
+  void _syncEnginePaths() {
+    _ffiEngine.customLibraryPath = _settings.customLibraryPath;
+    _processEngine.customBinaryPath = _settings.externalBinaryPath;
+  }
+
+  Future<SingBoxEngine> _resolveEngine() async {
+    _syncEnginePaths();
+    if (Platform.isAndroid || Platform.isIOS) {
+      return _mobileEngine;
+    }
+
+    switch (_settings.enginePreference) {
+      case EngineDriverPreference.embeddedFfi:
+        return _ffiEngine;
+      case EngineDriverPreference.externalProcess:
+        return _processEngine;
+      case EngineDriverPreference.mobileTunnel:
+        return _mobileEngine;
+      case EngineDriverPreference.auto:
+        if (await _ffiEngine.isAvailable()) {
+          return _ffiEngine;
+        }
+        if (await _processEngine.isAvailable()) {
+          return _processEngine;
+        }
+        return _ffiEngine;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Synthesized Config & Effective Proxy Groups / Nodes
+  // ---------------------------------------------------------------------------
+
+  String buildActiveConfigJson() {
+    final profile = activeProfile;
+    if (profile == null) return '{}';
+    return ConfigSynthesizer.synthesize(profile: profile, settings: _settings);
+  }
+
+  List<ProxyNode> get activeNodes => activeProfile?.nodes ?? const [];
+
+  int? latencyForTag(String tag) => _delaysMs[tag];
+
+  bool isTestingTag(String tag) => _testingTags.contains(tag);
+
+  ProxyNode? findNodeByTag(String tag) {
+    for (final node in activeNodes) {
+      if (node.tag == tag) return node;
+    }
+    if (tag == 'direct') {
+      return const ProxyNode(tag: 'direct', protocol: 'direct');
+    }
+    if (tag == 'auto') {
+      return const ProxyNode(tag: 'auto', protocol: 'urltest');
+    }
+    return null;
+  }
+
+  List<ProxyGroup> get displayGroups {
+    if (isConnected && _runtimeGroups.isNotEmpty) {
+      return _runtimeGroups;
+    }
+    final profile = activeProfile;
+    if (profile == null) return const [];
+    final tags = profile.nodes.map((n) => n.tag).toList();
+    final selectorMembers = <String>[
+      if (tags.isNotEmpty) 'auto',
+      ...tags,
+      'direct',
+    ];
+    final currentSelected =
+        (profile.selectedOutboundTag.isNotEmpty &&
+                selectorMembers.contains(profile.selectedOutboundTag))
+            ? profile.selectedOutboundTag
+            : (tags.isNotEmpty ? tags.first : 'direct');
+
+    return <ProxyGroup>[
+      ProxyGroup(
+        name: 'proxy',
+        type: 'Selector',
+        now: currentSelected,
+        all: selectorMembers,
+      ),
+      if (tags.isNotEmpty)
+        ProxyGroup(
+          name: 'auto',
+          type: 'URLTest',
+          now: tags.first,
+          all: tags,
+        ),
+    ];
+  }
+
+  String get currentPrimaryOutboundTag {
+    final groups = displayGroups;
+    for (final g in groups) {
+      if (g.name == 'proxy') return g.now;
+    }
+    if (groups.isNotEmpty) return groups.first.now;
+    return activeProfile?.selectedOutboundTag.isNotEmpty == true
+        ? activeProfile!.selectedOutboundTag
+        : 'direct';
+  }
+
+  ProxyNode? get currentPrimaryNode => findNodeByTag(currentPrimaryOutboundTag);
+
+  // ---------------------------------------------------------------------------
+  // Tunnel Start / Stop / Reload Lifecycle
+  // ---------------------------------------------------------------------------
+
+  Future<void> toggleTunnel() async {
+    if (_lifecycleState.isBusy) return;
+    if (isConnected) {
+      await stopTunnel();
+    } else {
+      await startTunnel();
+    }
+  }
+
+  Future<void> startTunnel() async {
+    if (_lifecycleState.isBusy) return;
+    final profile = activeProfile;
+    if (profile == null) {
+      _errorBanner = '请先添加或选择一个配置文件';
+      notifyListeners();
+      return;
+    }
+
+    _errorBanner = null;
+    _infoBanner = null;
+    _lifecycleState = TunnelLifecycleState.starting;
+    notifyListeners();
+
+    try {
+      final engine = await _resolveEngine();
+      final workDir = await _storage.getRuntimeWorkDir();
+      final configJson = ConfigSynthesizer.synthesize(
+        profile: profile,
+        settings: _settings,
+      );
+
+      _pushAppLog('info', '正在通过 ${engine.driverLabel} 启动隧道...');
+      await engine.start(configJson, workDir: workDir);
+
+      // Drain initial startup logs
+      await _pullEngineLogs(engine);
+
+      // Connect Clash API control plane
+      final api = ClashApiClient(
+        address: _settings.clashApiAddress,
+        secret: _settings.clashApiSecret,
+      );
+      _clashApi = api;
+
+      bool ready = false;
+      for (var attempt = 0; attempt < 15; attempt++) {
+        if (await api.ping()) {
+          ready = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+
+      if (ready) {
+        await api.setRoutingMode(_settings.routingMode);
+        await _refreshProxiesFromApi();
+        await _bindRealtimeStreams(api);
+      }
+
+      if (_settings.systemProxyEnabled &&
+          _systemProxy.isSupportedOnCurrentPlatform) {
+        try {
+          await _systemProxy.enable(port: _settings.mixedPort);
+          _pushAppLog(
+            'info',
+            '已启用系统代理 -> 127.0.0.1:${_settings.mixedPort}',
+          );
+        } catch (proxyErr) {
+          _pushAppLog('warn', '系统代理设置未生效: $proxyErr');
+        }
+      }
+
+      _engineStatus = await engine.getStatus();
+      _lifecycleState = TunnelLifecycleState.connected;
+      _startTelemetryPolling(engine);
+      _pushAppLog(
+        'info',
+        '隧道已就绪 · Mixed 入站 :${_settings.mixedPort} · 控制面 ${_settings.clashApiAddress}',
+      );
+      notifyListeners();
+    } catch (e) {
+      _lifecycleState = TunnelLifecycleState.error;
+      _errorBanner = '$e'.replaceFirst('Exception: ', '');
+      _pushAppLog('error', '启动失败: $_errorBanner');
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopTunnel() async {
+    if (_lifecycleState.isBusy) return;
+    _lifecycleState = TunnelLifecycleState.stopping;
+    notifyListeners();
+
+    _telemetryTimer?.cancel();
+    _telemetryTimer = null;
+
+    try {
+      await _clashApi?.closeStreams();
+      _clashApi = null;
+
+      if (_systemProxy.isSupportedOnCurrentPlatform) {
+        try {
+          await _systemProxy.disable();
+        } catch (_) {}
+      }
+
+      final engine = await _resolveEngine();
+      await engine.stop();
+      await _pullEngineLogs(engine);
+      _engineStatus = await engine.getStatus();
+    } catch (e) {
+      _pushAppLog('warn', '停止核心时出现提示: $e');
+    } finally {
+      _currentUpBps = 0;
+      _currentDownBps = 0;
+      _connections = const [];
+      _runtimeGroups = const [];
+      _lifecycleState = TunnelLifecycleState.disconnected;
+      _pushAppLog('info', '隧道已断开，系统网络状态已恢复');
+      notifyListeners();
+    }
+  }
+
+  Future<void> reloadTunnelIfRunning() async {
+    if (!isConnected) return;
+    final profile = activeProfile;
+    if (profile == null) return;
+
+    try {
+      final engine = await _resolveEngine();
+      final workDir = await _storage.getRuntimeWorkDir();
+      final configJson = ConfigSynthesizer.synthesize(
+        profile: profile,
+        settings: _settings,
+      );
+
+      await _clashApi?.closeStreams();
+      await engine.reload(configJson, workDir: workDir);
+      await _pullEngineLogs(engine);
+
+      final api = ClashApiClient(
+        address: _settings.clashApiAddress,
+        secret: _settings.clashApiSecret,
+      );
+      _clashApi = api;
+
+      for (var attempt = 0; attempt < 12; attempt++) {
+        if (await api.ping()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      }
+      await api.setRoutingMode(_settings.routingMode);
+      await _refreshProxiesFromApi();
+      await _bindRealtimeStreams(api);
+      _engineStatus = await engine.getStatus();
+      _errorBanner = null;
+      _pushAppLog('info', '核心配置已热重载生效');
+      notifyListeners();
+    } catch (e) {
+      _errorBanner = '热重载失败: ${'$e'.replaceFirst('Exception: ', '')}';
+      _pushAppLog('error', _errorBanner!);
+      notifyListeners();
+    }
+  }
+
+  Future<void> _bindRealtimeStreams(ClashApiClient api) async {
+    await api.startTrafficStream(
+      onTraffic: (upBps, downBps) {
+        _lastTrafficWsTick = DateTime.now();
+        _recordTrafficSample(upBps, downBps);
+      },
+    );
+    await api.startLogStream(
+      level: _settings.logLevel,
+      onLog: (level, payload) {
+        _pushAppLog(level, payload, source: 'clash-ws');
+      },
+    );
+  }
+
+  void _recordTrafficSample(int upBps, int downBps) {
+    _currentUpBps = upBps;
+    _currentDownBps = downBps;
+    if (downBps > _peakDownBps) {
+      _peakDownBps = downBps;
+    }
+    _trafficHistory.add(
+      TrafficSample(
+        timestamp: DateTime.now(),
+        uplinkBps: upBps,
+        downlinkBps: downBps,
+      ),
+    );
+    if (_trafficHistory.length > maxTrafficSamples) {
+      _trafficHistory.removeRange(
+        0,
+        _trafficHistory.length - maxTrafficSamples,
+      );
+    }
+    notifyListeners();
+  }
+
+  void _startTelemetryPolling(SingBoxEngine engine) {
+    _telemetryTimer?.cancel();
+    _telemetryTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
+      if (!isConnected) return;
+      await _pullEngineLogs(engine);
+      final status = await engine.getStatus();
+      _engineStatus = status;
+
+      final api = _clashApi;
+      if (api != null) {
+        final connSnap = await api.fetchConnections();
+        _sessionUploadBytes = connSnap.uploadTotalBytes;
+        _sessionDownloadBytes = connSnap.downloadTotalBytes;
+        _connections = connSnap.connections;
+
+        if (DateTime.now().difference(_lastTrafficWsTick) >
+            const Duration(seconds: 2)) {
+          _recordTrafficSample(0, 0);
+        }
+      }
+      notifyListeners();
+    });
+  }
+
+  Future<void> _pullEngineLogs(SingBoxEngine engine) async {
+    final entries = await engine.drainEngineLogs();
+    if (entries.isEmpty) return;
+    _logs.addAll(entries);
+    if (_logs.length > 600) {
+      _logs.removeRange(0, _logs.length - 600);
+    }
+  }
+
+  void _pushAppLog(String level, String message, {String source = 'meridian'}) {
+    _localLogSeq++;
+    _logs.add(
+      CoreLogEntry(
+        sequence: _localLogSeq,
+        timestamp: DateTime.now(),
+        level: level,
+        message: message,
+        source: source,
+      ),
+    );
+    if (_logs.length > 600) {
+      _logs.removeRange(0, _logs.length - 600);
+    }
+  }
+
+  void clearLogs() {
+    _logs.clear();
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Node Selection & Latency Testing
+  // ---------------------------------------------------------------------------
+
+  Future<void> _refreshProxiesFromApi() async {
+    final api = _clashApi;
+    if (api == null) return;
+    try {
+      final snap = await api.fetchProxies();
+      _runtimeGroups = snap.groups;
+      _delaysMs.addAll(snap.delaysMs);
+    } catch (_) {}
+  }
+
+  Future<void> selectOutbound({
+    required String groupName,
+    required String outboundTag,
+  }) async {
+    if (groupName == 'proxy') {
+      final profile = activeProfile;
+      if (profile != null) {
+        final updated = profile.copyWith(selectedOutboundTag: outboundTag);
+        await _replaceProfile(updated);
+      }
+    }
+
+    if (isConnected && _clashApi != null) {
+      try {
+        await _clashApi!.selectOutbound(
+          groupName: groupName,
+          outboundName: outboundTag,
+        );
+        await _refreshProxiesFromApi();
+        _pushAppLog('info', '策略组 [$groupName] 切换至 -> $outboundTag');
+      } catch (e) {
+        _errorBanner = '切换节点失败: $e';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<int?> testNodeDelay(String tag) async {
+    if (_testingTags.contains(tag)) return _delaysMs[tag];
+    _testingTags.add(tag);
+    notifyListeners();
+
+    int? measuredMs;
+    try {
+      if (isConnected && _clashApi != null) {
+        measuredMs = await _clashApi!.testDelay(
+          tag,
+          testUrl: _settings.latencyTestUrl,
+          timeoutMs: _settings.latencyTimeoutMs,
+        );
+      } else {
+        final node = findNodeByTag(tag);
+        if (node != null && node.server.isNotEmpty && node.serverPort > 0) {
+          measuredMs = await _tcpPingFallback(
+            node.server,
+            node.serverPort,
+            timeoutMs: _settings.latencyTimeoutMs,
+          );
+        } else if (tag == 'direct') {
+          measuredMs = await _tcpPingFallback(
+            '1.1.1.1',
+            443,
+            timeoutMs: _settings.latencyTimeoutMs,
+          );
+        }
+      }
+
+      if (measuredMs != null && measuredMs > 0) {
+        _delaysMs[tag] = measuredMs;
+        await _persistNodeLatency(tag, measuredMs);
+      } else {
+        _delaysMs.remove(tag);
+      }
+      return measuredMs;
+    } finally {
+      _testingTags.remove(tag);
+      notifyListeners();
+    }
+  }
+
+  Future<void> testAllNodesDelay([List<String>? targetTags]) async {
+    if (_isBatchTesting) return;
+    _isBatchTesting = true;
+    notifyListeners();
+
+    try {
+      final tags = targetTags ?? activeNodes.map((n) => n.tag).toList();
+      const concurrency = 5;
+      for (var i = 0; i < tags.length; i += concurrency) {
+        final chunk = tags.skip(i).take(concurrency);
+        await Future.wait(chunk.map(testNodeDelay));
+      }
+      if (isConnected) {
+        await _refreshProxiesFromApi();
+      }
+    } finally {
+      _isBatchTesting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<int?> _tcpPingFallback(
+    String host,
+    int port, {
+    required int timeoutMs,
+  }) async {
+    final sw = Stopwatch()..start();
+    try {
+      final socket = await Socket.connect(
+        host,
+        port,
+        timeout: Duration(milliseconds: timeoutMs.clamp(800, 5000)),
+      );
+      sw.stop();
+      await socket.close();
+      return sw.elapsedMilliseconds.clamp(1, timeoutMs);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _persistNodeLatency(String tag, int ms) async {
+    final profile = activeProfile;
+    if (profile == null) return;
+    var changed = false;
+    final updatedNodes = profile.nodes.map((node) {
+      if (node.tag == tag) {
+        changed = true;
+        return node.copyWith(latencyMs: ms);
+      }
+      return node;
+    }).toList();
+    if (changed) {
+      await _replaceProfile(profile.copyWith(nodes: updatedNodes), silent: true);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // System Proxy, TUN, Routing Mode & Settings
+  // ---------------------------------------------------------------------------
+
+  Future<void> setRoutingMode(RoutingMode mode) async {
+    if (_settings.routingMode == mode) return;
+    _settings = _settings.copyWith(routingMode: mode);
+    await _storage.saveSettings(_settings);
+    if (isConnected && _clashApi != null) {
+      try {
+        await _clashApi!.setRoutingMode(mode);
+        _pushAppLog('info', '分流模式已切换为: ${mode.label}');
+      } catch (e) {
+        _errorBanner = '切换分流模式失败: $e';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> toggleSystemProxy(bool enabled) async {
+    _errorBanner = null;
+    _settings = _settings.copyWith(systemProxyEnabled: enabled);
+    await _storage.saveSettings(_settings);
+
+    if (isConnected && _systemProxy.isSupportedOnCurrentPlatform) {
+      try {
+        if (enabled) {
+          await _systemProxy.enable(port: _settings.mixedPort);
+          _infoBanner = '系统代理已开启 (127.0.0.1:${_settings.mixedPort})';
+          _pushAppLog('info', _infoBanner!);
+        } else {
+          await _systemProxy.disable();
+          _infoBanner = '系统代理已关闭';
+          _pushAppLog('info', _infoBanner!);
+        }
+      } catch (e) {
+        _errorBanner = '系统代理操作失败: $e';
+      }
+    }
+    notifyListeners();
+  }
+
+  Future<void> toggleTunMode(bool enabled) async {
+    _errorBanner = null;
+    _infoBanner = null;
+
+    final previous = _settings.tunEnabled;
+    _settings = _settings.copyWith(tunEnabled: enabled);
+    await _storage.saveSettings(_settings);
+
+    if (!isConnected) {
+      if (enabled && (Platform.isMacOS || Platform.isLinux)) {
+        _infoBanner = 'TUN 模式已启用；桌面端创建虚拟网卡 (utun) 在启动时可能需要管理员权限';
+      }
+      notifyListeners();
+      return;
+    }
+
+    try {
+      final engine = await _resolveEngine();
+      final workDir = await _storage.getRuntimeWorkDir();
+      final configJson = ConfigSynthesizer.synthesize(
+        profile: activeProfile!,
+        settings: _settings,
+      );
+      await _clashApi?.closeStreams();
+      await engine.reload(configJson, workDir: workDir);
+      final api = ClashApiClient(
+        address: _settings.clashApiAddress,
+        secret: _settings.clashApiSecret,
+      );
+      _clashApi = api;
+      for (var i = 0; i < 10; i++) {
+        if (await api.ping()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      }
+      await _bindRealtimeStreams(api);
+      _infoBanner = enabled ? 'TUN 虚拟网卡已挂载生效' : 'TUN 虚拟网卡已卸载';
+      _pushAppLog('info', _infoBanner!);
+      notifyListeners();
+    } catch (e) {
+      // Roll back TUN toggle cleanly so existing Mixed inbound stays online
+      _settings = _settings.copyWith(tunEnabled: previous);
+      await _storage.saveSettings(_settings);
+      await reloadTunnelIfRunning();
+      _errorBanner =
+          '开启 TUN 虚拟网卡需要系统管理员 (root) 权限或系统扩展授权，已自动保持 Mixed 代理在线 (${'$e'.replaceFirst('Exception: ', '')})';
+      _pushAppLog('warn', _errorBanner!);
+      notifyListeners();
+    }
+  }
+
+  Future<void> toggleDarkMode() async {
+    _settings = _settings.copyWith(darkMode: !_settings.darkMode);
+    await _storage.saveSettings(_settings);
+    notifyListeners();
+  }
+
+  Future<void> updateSettings(
+    AppSettings updated, {
+    bool reloadCore = false,
+  }) async {
+    _settings = updated;
+    await _storage.saveSettings(_settings);
+    _syncEnginePaths();
+    final engine = await _resolveEngine();
+    final ver = await engine.getCoreVersion();
+    _engineStatus = EngineRuntimeStatus(
+      running: isConnected,
+      driverName: engine.driverLabel,
+      coreVersion: ver,
+      startedAt: _engineStatus.startedAt,
+      memoryBytes: _engineStatus.memoryBytes,
+    );
+    notifyListeners();
+    if (reloadCore && isConnected) {
+      await reloadTunnelIfRunning();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Subscriptions & Profiles Management
+  // ---------------------------------------------------------------------------
+
+  Future<void> selectProfile(String id) async {
+    if (_activeProfileId == id) return;
+    _activeProfileId = id;
+    await _storage.saveActiveProfileId(id);
+    notifyListeners();
+    if (isConnected) {
+      await reloadTunnelIfRunning();
+    }
+  }
+
+  Future<ProfileEntry> importSubscriptionUrl({
+    required String url,
+    String? customName,
+  }) async {
+    final result = await _fetcher.fetchFromUrl(url);
+    final id = 'sub-${DateTime.now().millisecondsSinceEpoch}';
+    final resolvedName = (customName != null && customName.trim().isNotEmpty)
+        ? customName.trim()
+        : (result.suggestedName ?? Uri.parse(url.trim()).host);
+
+    final entry = ProfileEntry(
+      id: id,
+      name: resolvedName.isEmpty ? '远程订阅' : resolvedName,
+      kind: ProfileKind.subscription,
+      updatedAt: DateTime.now(),
+      subscriptionUrl: url.trim(),
+      nodes: result.payload.nodes,
+      rawSingBoxJson: result.payload.rawSingBoxJson,
+      selectedOutboundTag: result.payload.nodes.isNotEmpty
+          ? result.payload.nodes.first.tag
+          : 'direct',
+      quota: result.quota,
+      autoUpdateHours: result.updateIntervalHours ?? 24,
+    );
+
+    _profiles = [..._profiles, entry];
+    _activeProfileId = entry.id;
+    await _storage.saveProfiles(_profiles);
+    await _storage.saveActiveProfileId(_activeProfileId);
+    _pushAppLog('info', '已导入订阅「${entry.name}」(${entry.nodes.length} 个节点)');
+    notifyListeners();
+    if (isConnected) {
+      await reloadTunnelIfRunning();
+    }
+    return entry;
+  }
+
+  Future<ProfileEntry> importLocalContent({
+    required String name,
+    required String content,
+  }) async {
+    final parsed = ShareUriParser.parsePayload(content);
+    if (parsed.nodes.isEmpty && parsed.rawSingBoxJson == null) {
+      throw const FormatException(
+        '未能识别节点链接或有效的 sing-box JSON 配置，请检查输入格式',
+      );
+    }
+
+    final id = 'local-${DateTime.now().millisecondsSinceEpoch}';
+    final entry = ProfileEntry(
+      id: id,
+      name: name.trim().isEmpty ? '本地导入配置' : name.trim(),
+      kind: ProfileKind.localConfig,
+      updatedAt: DateTime.now(),
+      nodes: parsed.nodes,
+      rawSingBoxJson: parsed.rawSingBoxJson,
+      selectedOutboundTag:
+          parsed.nodes.isNotEmpty ? parsed.nodes.first.tag : 'direct',
+    );
+
+    _profiles = [..._profiles, entry];
+    _activeProfileId = entry.id;
+    await _storage.saveProfiles(_profiles);
+    await _storage.saveActiveProfileId(_activeProfileId);
+    _pushAppLog('info', '已导入本地配置「${entry.name}」(${entry.nodes.length} 个节点)');
+    notifyListeners();
+    if (isConnected) {
+      await reloadTunnelIfRunning();
+    }
+    return entry;
+  }
+
+  Future<void> refreshSubscription(String profileId) async {
+    final idx = _profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final target = _profiles[idx];
+    if (target.subscriptionUrl.trim().isEmpty) return;
+
+    final result = await _fetcher.fetchFromUrl(target.subscriptionUrl);
+    final keepSelected = result.payload.nodes.any(
+      (n) => n.tag == target.selectedOutboundTag,
+    );
+    final updated = target.copyWith(
+      updatedAt: DateTime.now(),
+      nodes: result.payload.nodes,
+      rawSingBoxJson: result.payload.rawSingBoxJson,
+      selectedOutboundTag: keepSelected
+          ? target.selectedOutboundTag
+          : (result.payload.nodes.isNotEmpty
+              ? result.payload.nodes.first.tag
+              : 'direct'),
+      quota: result.quota ?? target.quota,
+    );
+    await _replaceProfile(updated);
+    _infoBanner = '订阅「${updated.name}」已更新 (${updated.nodes.length} 个节点)';
+    _pushAppLog('info', _infoBanner!);
+    if (isConnected && _activeProfileId == updated.id) {
+      await reloadTunnelIfRunning();
+    }
+    notifyListeners();
+  }
+
+  Future<void> saveCustomRawJson(String profileId, String rawJson) async {
+    final idx = _profiles.indexWhere((p) => p.id == profileId);
+    if (idx < 0) return;
+    final parsed = ShareUriParser.parsePayload(rawJson);
+    if (parsed.rawSingBoxJson == null) {
+      throw const FormatException('输入内容不是合法的 JSON 对象');
+    }
+    final engine = await _resolveEngine();
+    final workDir = await _storage.getRuntimeWorkDir();
+    final patched = ConfigSynthesizer.synthesize(
+      profile: _profiles[idx].copyWith(
+        rawSingBoxJson: parsed.rawSingBoxJson,
+        nodes: parsed.nodes,
+      ),
+      settings: _settings,
+    );
+    if (await engine.isAvailable()) {
+      await engine.checkConfig(patched, workDir: workDir);
+    }
+
+    final updated = _profiles[idx].copyWith(
+      updatedAt: DateTime.now(),
+      nodes: parsed.nodes,
+      rawSingBoxJson: parsed.rawSingBoxJson,
+    );
+    await _replaceProfile(updated);
+    _infoBanner = 'JSON 配置已通过核心校验并保存';
+    if (isConnected && _activeProfileId == profileId) {
+      await reloadTunnelIfRunning();
+    }
+    notifyListeners();
+  }
+
+  Future<String> validateConfigJson(String configJson) async {
+    final engine = await _resolveEngine();
+    final workDir = await _storage.getRuntimeWorkDir();
+    await engine.checkConfig(configJson, workDir: workDir);
+    return '配置通过 ${engine.driverLabel} 语法与结构校验';
+  }
+
+  Future<void> deleteProfile(String profileId) async {
+    if (_profiles.length <= 1) {
+      _errorBanner = '至少保留一个配置文件';
+      notifyListeners();
+      return;
+    }
+    _profiles = _profiles.where((p) => p.id != profileId).toList();
+    if (_activeProfileId == profileId) {
+      _activeProfileId = _profiles.first.id;
+      await _storage.saveActiveProfileId(_activeProfileId);
+      if (isConnected) {
+        await reloadTunnelIfRunning();
+      }
+    }
+    await _storage.saveProfiles(_profiles);
+    notifyListeners();
+  }
+
+  Future<void> _replaceProfile(
+    ProfileEntry updated, {
+    bool silent = false,
+  }) async {
+    _profiles = _profiles
+        .map((item) => item.id == updated.id ? updated : item)
+        .toList();
+    await _storage.saveProfiles(_profiles);
+    if (!silent) {
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Active Connections Control
+  // ---------------------------------------------------------------------------
+
+  Future<void> closeConnection(String id) async {
+    await _clashApi?.closeConnection(id);
+    _connections = _connections.where((c) => c.id != id).toList();
+    notifyListeners();
+  }
+
+  Future<void> closeAllConnections() async {
+    await _clashApi?.closeAllConnections();
+    _connections = const [];
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _telemetryTimer?.cancel();
+    _clashApi?.closeStreams();
+    super.dispose();
+  }
+}

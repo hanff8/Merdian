@@ -1,0 +1,100 @@
+# Meridian — 跨平台 sing-box GUI 客户端
+
+Meridian 是一个基于 **Flutter 3.38 + Go 1.27** 的 sing-box v1.14.6 图形客户端，目标是覆盖 macOS、Windows、Linux、Android 与 iOS，提供订阅管理、节点测速、实时流量/连接/日志监控、系统代理与 TUN 开关。
+
+核心设计是 **混合内核 + 统一控制面**：
+
+- 桌面端：Go 编译为 `C shared library`，通过 `dart:ffi` 进程内加载（`libboxcore.dylib` / `.so` / `.dll`）；也可切换到外部 `sing-box` 可执行文件子进程模式。
+- 移动端：`gomobile bind` 生成 `boxcore.aar` / `Boxcore.xcframework`，Android 使用 `VpnService`，iOS 使用 `NEPacketTunnelProvider`，避免 iOS 禁止子进程与内存限制问题。
+- 控制面：所有平台共用 sing-box 的 `experimental.clash_api`（HTTP + WebSocket），用于策略组、节点选择、延迟测试、实时流量、连接管理与日志流。
+
+## 功能
+
+- **订阅与配置**：导入订阅链接（自动解析 `Subscription-Userinfo` 配额）、本地 JSON、Base64 订阅；支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / 原生 sing-box JSON。
+- **节点与测速**：策略组视图、节点矩阵、URL-test 延迟、离线 TCP RTT 回退测速、排序与搜索。
+- **实时监控**：双通道流量示波器、活跃 TCP/UDP 连接列表（可单条或全部断开）、核心日志流与等级过滤。
+- **代理控制**：规则/全局/直连模式、一键系统代理（macOS `networksetup`、Windows `reg`、Linux `gsettings`）、TUN 模式配置与失败回滚。
+- **跨端适配**：桌面侧边栏布局 + 移动底部导航布局，冷色铝合金浅色主题与深色航海主题。
+
+## 目录结构
+
+```
+core/                 Go 桥接层（bridge/manager.go、cmd/ffi、mobile）
+lib/core/             Dart 领域层（models、parser、config、clash_api、engine、system_proxy、storage）
+lib/state/            AppController 全局状态编排
+lib/ui/              主题、Shell、Dashboard、节点、订阅、连接、日志、设置页面
+macos/ windows/ linux/ android/ ios/   Flutter 原生工程
+scripts/build_core.sh 各平台内核构建脚本
+tool/ffi_smoke.dart   Dart FFI → sing-box → Clash API 端到端冒烟测试
+test/                 单元测试、Widget 测试、Golden 截图测试
+```
+
+## 环境要求
+
+- Flutter 3.38.4（Dart 3.10.3）
+- Go 1.27+
+- macOS 13+（本机 Xcode 27.0；项目 `MACOSX_DEPLOYMENT_TARGET = 12.0`）
+- Android SDK / Xcode（分别用于 Android / iOS 构建）
+
+> 本项目故意只使用纯 Dart 依赖（`ffi`、`http`、`crypto`、`collection`、`intl`）与项目原生 MethodChannel，避免引入会生成 Podfile 的第三方插件，因此不依赖 CocoaPods。
+
+## 快速开始
+
+```bash
+cd /Users/hanfx/Projects/sing-box-gui
+
+# 1. 构建桌面端内嵌核心（macOS；Linux/Windows 换成对应参数）
+./scripts/build_core.sh macos
+
+# 2. 安装 Dart 依赖
+flutter pub get
+
+# 3. 运行 macOS 桌面应用
+flutter run -d macos
+
+# 4. 构建发布/调试包
+flutter build macos --debug
+build/macos/Build/Products/Debug/Meridian.app
+```
+
+移动内核（按需）：
+
+```bash
+./scripts/build_core.sh android   # -> android/app/libs/boxcore.aar
+./scripts/build_core.sh ios       # -> ios/Frameworks/Boxcore.xcframework
+```
+
+> 构建标签：`with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,badlinkname,tfogo_checklinkname0`；sing-box 版本通过 ldflags 注入 `1.14.6`。移动端使用 `github.com/sagernet/gomobile v0.1.12`（由 `core/tools.go` 的 tools build tag 固定），并已在本机验证生成 `boxcore.aar` 与 `Boxcore.xcframework`。构建脚本会自动 `unset ANDROID_NDK_HOME`，让 gomobile 使用 `ANDROID_HOME/ndk` 下最新的 side-by-side NDK。
+
+## 测试
+
+```bash
+# Go 核心集成测试（真实启动 sing-box + Clash API；必须带 with_clash_api 标签）
+cd core && go test -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,badlinkname,tfogo_checklinkname0" -ldflags "-checklinkname=0" ./bridge && cd ..
+
+# Dart 单元测试（订阅解析、配置合成）
+flutter test test/core_domain_test.dart
+
+# Widget 测试（Shell 渲染）
+flutter test test/widget_test.dart
+
+# Golden 截图（1440×900 浅/深色仪表盘）
+flutter test test/golden_test.dart --update-goldens
+
+# Dart FFI 端到端冒烟：启动核心 → 查询 Clash API → 停止
+dart run tool/ffi_smoke.dart
+```
+
+已验证结果（2026-11-28）：Go 集成测试通过；`flutter analyze` 无问题；9 项 Flutter 测试（6 项核心领域单测 + Widget + 双 Golden）全部通过；`dart run tool/ffi_smoke.dart` 输出核心版本 1.14.6、Clash API 分组 `proxy, GLOBAL`、捕获 6 条核心日志；`flutter build macos --debug`、`flutter build ios --debug --no-codesign`、`flutter build apk --debug` 均构建成功，iOS 产物包含 `PacketTunnel.appex` 与 `Boxcore.framework`。
+
+## 已知限制
+
+- TUN 模式在 macOS 需要管理员权限；非 root 环境会自动回滚到普通代理模式。Android/iOS TUN 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
+- iOS `PacketTunnelProvider`、`Boxcore.xcframework` 与 App Group 已接入 `ios/Runner.xcodeproj`，`flutter build ios --debug --no-codesign` 可生成含 `PacketTunnel.appex` 的应用包；真机 VPN 授权与签名配置仍需在 Apple Developer 账号下最终验证。本机未安装 CocoaPods，项目未使用任何依赖 Pod 的插件。
+- Golden 截图测试使用 Flutter 测试字体，中文会显示为方块；真机/桌面应用使用系统字体，中文正常。
+- 测试环境中 `Directory.systemTemp.createTemp()` 在 `testWidgets` 内会挂起，Widget/Golden 测试改用固定 `/tmp/meridian-*` 目录。
+- `github.com/sagernet/gomobile` 的 `gomobile bind` 在调用 `gobind` 时只传递 `GOOS`/`CGO_ENABLED`，会丢失 `GOPATH`/`GOMODCACHE` 导致 `unable to import bind`。本机已在 `/tmp/gomobile-patched` 将 `cmd/gomobile/bind_iosapp.go` 与 `bind_androidapp.go` 的 `cmd.Env` 改为从 `os.Environ()` 继承后重建 `~/go/bin/gomobile`。换机器构建移动端前需要同样处理。
+
+## 设计语言
+
+Meridian 采用「仪器控制台」视觉：冷色铝合金浅色画布（`#EEF2F6`）与深色航海底色（`#0B111B`），信号蓝（`#0F62FE` / `#3B82F6`）作为唯一强强调色；表格数字统一使用等宽 tabular figures。首页的 **信号链路（Inbound → Router → Outbound）** 与 **双通道吞吐示波器** 是视觉与信息中心。

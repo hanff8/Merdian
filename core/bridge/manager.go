@@ -1,0 +1,320 @@
+package bridge
+
+import (
+	"context"
+	stdjson "encoding/json"
+	"os"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	box "github.com/sagernet/sing-box"
+	C "github.com/sagernet/sing-box/constant"
+	"github.com/sagernet/sing-box/include"
+	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing-box/option"
+	singjson "github.com/sagernet/sing/common/json"
+	"github.com/sagernet/sing/service"
+)
+
+const maxRingLogs = 600
+
+type LogRecord struct {
+	Seq       int64  `json:"seq"`
+	Timestamp int64  `json:"timestamp"`
+	Level     string `json:"level"`
+	Message   string `json:"message"`
+}
+
+type StatusPayload struct {
+	Ok          bool   `json:"ok"`
+	Running     bool   `json:"running"`
+	Version     string `json:"version"`
+	StartedAt   int64  `json:"startedAt"`
+	UptimeSec   int64  `json:"uptimeSec"`
+	ClashAPI    string `json:"clashApi"`
+	MemoryBytes uint64 `json:"memoryBytes"`
+	LastError   string `json:"lastError,omitempty"`
+}
+
+type ActionResult struct {
+	Ok      bool   `json:"ok"`
+	Version string `json:"version,omitempty"`
+	Message string `json:"message,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+type LogsResult struct {
+	Ok      bool        `json:"ok"`
+	NextSeq int64       `json:"nextSeq"`
+	Logs    []LogRecord `json:"logs"`
+}
+
+type ringLogger struct {
+	mu      sync.Mutex
+	seq     atomic.Int64
+	records []LogRecord
+}
+
+func newRingLogger() *ringLogger {
+	return &ringLogger{
+		records: make([]LogRecord, 0, maxRingLogs),
+	}
+}
+
+func (r *ringLogger) WriteMessage(level log.Level, message string) {
+	clean := strings.TrimRight(message, "\r\n")
+	if clean == "" {
+		return
+	}
+	next := r.seq.Add(1)
+	rec := LogRecord{
+		Seq:       next,
+		Timestamp: time.Now().UnixMilli(),
+		Level:     log.FormatLevel(level),
+		Message:   clean,
+	}
+	r.mu.Lock()
+	if len(r.records) >= maxRingLogs {
+		copy(r.records, r.records[1:])
+		r.records[len(r.records)-1] = rec
+	} else {
+		r.records = append(r.records, rec)
+	}
+	r.mu.Unlock()
+}
+
+func (r *ringLogger) AppendInternal(level string, message string) {
+	next := r.seq.Add(1)
+	rec := LogRecord{
+		Seq:       next,
+		Timestamp: time.Now().UnixMilli(),
+		Level:     level,
+		Message:   message,
+	}
+	r.mu.Lock()
+	if len(r.records) >= maxRingLogs {
+		copy(r.records, r.records[1:])
+		r.records[len(r.records)-1] = rec
+	} else {
+		r.records = append(r.records, rec)
+	}
+	r.mu.Unlock()
+}
+
+func (r *ringLogger) ReadSince(sinceSeq int64) ([]LogRecord, int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]LogRecord, 0, len(r.records))
+	latest := sinceSeq
+	for _, item := range r.records {
+		if item.Seq > sinceSeq {
+			out = append(out, item)
+		}
+		if item.Seq > latest {
+			latest = item.Seq
+		}
+	}
+	return out, latest
+}
+
+type Manager struct {
+	mu        sync.Mutex
+	instance  *box.Box
+	cancel    context.CancelFunc
+	startedAt time.Time
+	clashAPI  string
+	lastError string
+	logger    *ringLogger
+}
+
+var defaultManager = &Manager{
+	logger: newRingLogger(),
+}
+
+func Default() *Manager {
+	return defaultManager
+}
+
+func VersionString() string {
+	if C.Version != "" && C.Version != "unknown" {
+		return C.Version
+	}
+	return "1.14.6"
+}
+
+func baseContext() context.Context {
+	return include.Context(context.Background())
+}
+
+func ParseAndValidate(configJSON string) (option.Options, context.Context, error) {
+	ctx := baseContext()
+	opts, err := singjson.UnmarshalExtendedContext[option.Options](ctx, []byte(configJSON))
+	if err != nil {
+		return option.Options{}, nil, err
+	}
+	return opts, ctx, nil
+}
+
+func (m *Manager) CheckConfig(configJSON string) error {
+	_, _, err := ParseAndValidate(configJSON)
+	return err
+}
+
+func (m *Manager) Start(configJSON string, workDir string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.startLocked(configJSON, workDir)
+}
+
+func (m *Manager) Reload(configJSON string, workDir string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.startLocked(configJSON, workDir)
+}
+
+func (m *Manager) startLocked(configJSON string, workDir string) error {
+	if m.instance != nil {
+		_ = m.stopLocked()
+	}
+
+	if strings.TrimSpace(workDir) != "" {
+		_ = os.MkdirAll(workDir, 0o755)
+		_ = os.Chdir(workDir)
+	}
+
+	opts, baseCtx, err := ParseAndValidate(configJSON)
+	if err != nil {
+		m.lastError = err.Error()
+		m.logger.AppendInternal("error", "配置校验失败: "+err.Error())
+		return err
+	}
+
+	if opts.Log == nil {
+		opts.Log = &option.LogOptions{}
+	}
+	opts.Log.DisableColor = true
+
+	clashAddr := ""
+	if opts.Experimental != nil && opts.Experimental.ClashAPI != nil {
+		clashAddr = opts.Experimental.ClashAPI.ExternalController
+	}
+
+	ctx, cancel := context.WithCancel(service.ExtendContext(baseCtx))
+	instance, err := box.New(box.Options{
+		Context:           ctx,
+		Options:           opts,
+		PlatformLogWriter: m.logger,
+	})
+	if err != nil {
+		cancel()
+		m.lastError = err.Error()
+		m.logger.AppendInternal("error", "创建 sing-box 实例失败: "+err.Error())
+		return err
+	}
+
+	if err := instance.Start(); err != nil {
+		cancel()
+		_ = instance.Close()
+		m.lastError = err.Error()
+		m.logger.AppendInternal("error", "启动 sing-box 服务失败: "+err.Error())
+		return err
+	}
+
+	m.instance = instance
+	m.cancel = cancel
+	m.startedAt = time.Now()
+	m.clashAPI = clashAddr
+	m.lastError = ""
+	m.logger.AppendInternal("info", "sing-box "+VersionString()+" 核心已启动")
+	debug.FreeOSMemory()
+	return nil
+}
+
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopLocked()
+}
+
+func (m *Manager) stopLocked() error {
+	if m.instance == nil {
+		return nil
+	}
+	if m.cancel != nil {
+		m.cancel()
+	}
+	inst := m.instance
+	m.instance = nil
+	m.cancel = nil
+	m.clashAPI = ""
+	err := inst.Close()
+	m.logger.AppendInternal("info", "sing-box 核心已停止")
+	debug.FreeOSMemory()
+	if err != nil {
+		m.lastError = err.Error()
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) Status() StatusPayload {
+	m.mu.Lock()
+	running := m.instance != nil
+	started := m.startedAt
+	clashAddr := m.clashAPI
+	lastErr := m.lastError
+	m.mu.Unlock()
+
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+
+	var startedMillis int64
+	var uptimeSec int64
+	if running && !started.IsZero() {
+		startedMillis = started.UnixMilli()
+		uptimeSec = int64(time.Since(started).Seconds())
+	}
+
+	return StatusPayload{
+		Ok:          true,
+		Running:     running,
+		Version:     VersionString(),
+		StartedAt:   startedMillis,
+		UptimeSec:   uptimeSec,
+		ClashAPI:    clashAddr,
+		MemoryBytes: mem.Alloc,
+		LastError:   lastErr,
+	}
+}
+
+func (m *Manager) StatusJSON() string {
+	data, _ := stdjson.Marshal(m.Status())
+	return string(data)
+}
+
+func (m *Manager) ReadLogsJSON(sinceSeq int64) string {
+	logs, nextSeq := m.logger.ReadSince(sinceSeq)
+	data, _ := stdjson.Marshal(LogsResult{
+		Ok:      true,
+		NextSeq: nextSeq,
+		Logs:    logs,
+	})
+	return string(data)
+}
+
+func MarshalAction(err error, msg string) string {
+	res := ActionResult{
+		Ok:      err == nil,
+		Version: VersionString(),
+		Message: msg,
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
+	data, _ := stdjson.Marshal(res)
+	return string(data)
+}

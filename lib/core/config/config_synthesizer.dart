@@ -1,0 +1,296 @@
+import 'dart:convert';
+
+import '../models/app_settings.dart';
+import '../models/profile_entry.dart';
+
+class ConfigSynthesizer {
+  static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
+
+  static String synthesize({
+    required ProfileEntry profile,
+    required AppSettings settings,
+  }) {
+    if (profile.hasRawJson) {
+      return _patchRawConfig(profile.rawSingBoxJson!, settings);
+    }
+    final map = buildConfigMap(profile: profile, settings: settings);
+    return _prettyEncoder.convert(map);
+  }
+
+  static Map<String, dynamic> buildConfigMap({
+    required ProfileEntry profile,
+    required AppSettings settings,
+  }) {
+    final nodeOutbounds = profile.nodes
+        .map((n) => Map<String, dynamic>.from(n.outboundConfig))
+        .where((m) => m.isNotEmpty && (m['tag'] as String?)?.isNotEmpty == true)
+        .toList();
+
+    final nodeTags = nodeOutbounds.map((m) => m['tag'] as String).toList();
+    final hasNodes = nodeTags.isNotEmpty;
+
+    final selectorMembers = <String>[
+      if (hasNodes) 'auto',
+      ...nodeTags,
+      'direct',
+    ];
+
+    String defaultOutbound = 'direct';
+    if (profile.selectedOutboundTag.isNotEmpty &&
+        selectorMembers.contains(profile.selectedOutboundTag)) {
+      defaultOutbound = profile.selectedOutboundTag;
+    } else if (hasNodes) {
+      defaultOutbound = nodeTags.first;
+    }
+
+    final outbounds = <Map<String, dynamic>>[
+      {
+        'type': 'selector',
+        'tag': 'proxy',
+        'outbounds': selectorMembers,
+        'default': defaultOutbound,
+        'interrupt_exist_connections': false,
+      },
+      if (hasNodes)
+        {
+          'type': 'urltest',
+          'tag': 'auto',
+          'outbounds': nodeTags,
+          'url': settings.latencyTestUrl,
+          'interval': '3m',
+          'tolerance': 50,
+        },
+      ...nodeOutbounds,
+      {
+        'type': 'direct',
+        'tag': 'direct',
+      },
+    ];
+
+    final inbounds = <Map<String, dynamic>>[
+      {
+        'type': 'mixed',
+        'tag': 'mixed-in',
+        'listen': settings.allowLan ? '0.0.0.0' : '127.0.0.1',
+        'listen_port': settings.mixedPort,
+      },
+      if (settings.tunEnabled)
+        {
+          'type': 'tun',
+          'tag': 'tun-in',
+          'address': const [
+            '172.19.0.1/30',
+            'fdfe:dcba:9876::1/126',
+          ],
+          'mtu': settings.tunMtu,
+          'auto_route': true,
+          'strict_route': settings.tunStrictRoute,
+          'stack': settings.tunStack.value,
+        },
+    ];
+
+    final dnsServers = <Map<String, dynamic>>[
+      _buildDnsServer(
+        spec: settings.directDns,
+        tag: 'dns-direct',
+      ),
+      if (hasNodes)
+        _buildDnsServer(
+          spec: settings.remoteDns,
+          tag: 'dns-remote',
+          detour: 'proxy',
+          domainResolver: 'dns-direct',
+        ),
+      {
+        'type': 'local',
+        'tag': 'dns-local',
+      },
+    ];
+
+    final dnsRules = <Map<String, dynamic>>[
+      {
+        'clash_mode': 'direct',
+        'server': 'dns-direct',
+      },
+      if (hasNodes)
+        {
+          'clash_mode': 'global',
+          'server': 'dns-remote',
+        },
+      if (settings.bypassLanAndChina)
+        {
+          'domain_suffix': const [
+            '.cn',
+            '.中国',
+            '.local',
+            '.lan',
+            'baidu.com',
+            'qq.com',
+            'taobao.com',
+            'jd.com',
+            'bilibili.com',
+            '163.com',
+            'aliyun.com',
+          ],
+          'server': 'dns-direct',
+        },
+    ];
+
+    final routeRules = <Map<String, dynamic>>[
+      {
+        'action': 'sniff',
+      },
+      {
+        'protocol': 'dns',
+        'action': 'hijack-dns',
+      },
+      {
+        'ip_is_private': true,
+        'outbound': 'direct',
+      },
+      {
+        'clash_mode': 'direct',
+        'outbound': 'direct',
+      },
+      {
+        'clash_mode': 'global',
+        'outbound': 'proxy',
+      },
+      if (settings.bypassLanAndChina)
+        {
+          'domain_suffix': const [
+            '.cn',
+            '.中国',
+            '.local',
+            '.lan',
+            'baidu.com',
+            'qq.com',
+            'taobao.com',
+            'jd.com',
+            'bilibili.com',
+            '163.com',
+            'aliyun.com',
+            'wechat.com',
+          ],
+          'outbound': 'direct',
+        },
+    ];
+
+    return {
+      'log': {
+        'level': settings.logLevel,
+        'timestamp': true,
+      },
+      'dns': {
+        'servers': dnsServers,
+        'rules': dnsRules,
+        'final': hasNodes ? 'dns-remote' : 'dns-direct',
+      },
+      'inbounds': inbounds,
+      'outbounds': outbounds,
+      'route': {
+        'auto_detect_interface': true,
+        'default_domain_resolver': 'dns-direct',
+        'rules': routeRules,
+        'final': settings.routingMode == RoutingMode.direct ? 'direct' : 'proxy',
+      },
+      'experimental': {
+        'clash_api': {
+          'external_controller': settings.clashApiAddress,
+          'secret': settings.clashApiSecret,
+          'default_mode': settings.routingMode.apiValue,
+        },
+      },
+    };
+  }
+
+  static String _patchRawConfig(String rawJson, AppSettings settings) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map) {
+      throw const FormatException('配置文件根节点必须是 JSON 对象');
+    }
+    final root = Map<String, dynamic>.from(decoded);
+
+    final experimental = root['experimental'] is Map
+        ? Map<String, dynamic>.from(root['experimental'] as Map)
+        : <String, dynamic>{};
+    final clashApi = experimental['clash_api'] is Map
+        ? Map<String, dynamic>.from(experimental['clash_api'] as Map)
+        : <String, dynamic>{};
+
+    clashApi['external_controller'] = settings.clashApiAddress;
+    clashApi['secret'] = settings.clashApiSecret;
+    clashApi['default_mode'] ??= settings.routingMode.apiValue;
+    experimental['clash_api'] = clashApi;
+    root['experimental'] = experimental;
+
+    return _prettyEncoder.convert(root);
+  }
+
+  static Map<String, dynamic> _buildDnsServer({
+    required String spec,
+    required String tag,
+    String? detour,
+    String? domainResolver,
+  }) {
+    final trimmed = spec.trim();
+    if (trimmed.toLowerCase().startsWith('https://')) {
+      final uri = Uri.parse(trimmed);
+      final serverHost = uri.host.isEmpty ? '1.1.1.1' : uri.host;
+      final isIp = _looksLikeIp(serverHost);
+      return {
+        'type': 'https',
+        'tag': tag,
+        'server': serverHost,
+        if (uri.hasPort) 'server_port': uri.port,
+        if (uri.path.isNotEmpty && uri.path != '/') 'path': uri.path,
+        'tls': {
+          'enabled': true,
+          'server_name': serverHost,
+        },
+        'detour': ?detour,
+        if (!isIp && domainResolver != null) 'domain_resolver': domainResolver,
+      };
+    }
+
+    if (trimmed.toLowerCase().startsWith('tls://')) {
+      final uri = Uri.parse(trimmed);
+      final serverHost = uri.host.isEmpty ? '1.1.1.1' : uri.host;
+      final isIp = _looksLikeIp(serverHost);
+      return {
+        'type': 'tls',
+        'tag': tag,
+        'server': serverHost,
+        if (uri.hasPort) 'server_port': uri.port,
+        'tls': {
+          'enabled': true,
+          'server_name': serverHost,
+        },
+        'detour': ?detour,
+        if (!isIp && domainResolver != null) 'domain_resolver': domainResolver,
+      };
+    }
+
+    final cleanHost = trimmed
+        .replaceFirst(RegExp(r'^udp://', caseSensitive: false), '')
+        .trim();
+    final parts = cleanHost.split(':');
+    final host = parts.first.isEmpty ? '223.5.5.5' : parts.first;
+    final port = parts.length == 2 ? int.tryParse(parts[1]) : null;
+    final isIp = _looksLikeIp(host);
+
+    return {
+      'type': 'udp',
+      'tag': tag,
+      'server': host,
+      if (port != null && port > 0) 'server_port': port,
+      'detour': ?detour,
+      if (!isIp && domainResolver != null) 'domain_resolver': domainResolver,
+    };
+  }
+
+  static bool _looksLikeIp(String host) {
+    final ipv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
+    return ipv4.hasMatch(host) || host.contains(':');
+  }
+}
