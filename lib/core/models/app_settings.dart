@@ -85,6 +85,11 @@ class AppSettings {
     this.routeFinal = 'proxy',
     this.routeAutoDetectInterface = true,
     List<RouteRule>? routeRules,
+    this.substoreEnabled = false,
+    this.substorePort = 3001,
+    this.substoreAutoStart = false,
+    this.substoreDataDir = '',
+    this.substoreNodeBinary = '',
   })  : dnsRules = dnsRules ?? DnsRouteDefaults.defaultDnsRules,
         routeRules = routeRules ?? DnsRouteDefaults.defaultRouteRules;
 
@@ -120,6 +125,13 @@ class AppSettings {
   final bool routeAutoDetectInterface; // 默认 true
   final List<RouteRule> routeRules; // 默认内置规则
 
+  // Sub-Store 内嵌托管设置
+  final bool substoreEnabled; // 是否启用 Sub-Store 集成
+  final int substorePort; // Sub-Store 后端端口
+  final bool substoreAutoStart; // 启动应用时自动拉起
+  final String substoreDataDir; // 数据目录（空则用默认）
+  final String substoreNodeBinary; // 自定义 Node 路径（空则自动探测）
+
   bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
 
   String get clashApiAddress => '127.0.0.1:$clashApiPort';
@@ -152,6 +164,11 @@ class AppSettings {
     String? routeFinal,
     bool? routeAutoDetectInterface,
     List<RouteRule>? routeRules,
+    bool? substoreEnabled,
+    int? substorePort,
+    bool? substoreAutoStart,
+    String? substoreDataDir,
+    String? substoreNodeBinary,
   }) {
     return AppSettings(
       mixedPort: mixedPort ?? this.mixedPort,
@@ -182,6 +199,11 @@ class AppSettings {
       routeAutoDetectInterface:
           routeAutoDetectInterface ?? this.routeAutoDetectInterface,
       routeRules: routeRules ?? this.routeRules,
+      substoreEnabled: substoreEnabled ?? this.substoreEnabled,
+      substorePort: substorePort ?? this.substorePort,
+      substoreAutoStart: substoreAutoStart ?? this.substoreAutoStart,
+      substoreDataDir: substoreDataDir ?? this.substoreDataDir,
+      substoreNodeBinary: substoreNodeBinary ?? this.substoreNodeBinary,
     );
   }
 
@@ -214,6 +236,11 @@ class AppSettings {
       'routeFinal': routeFinal,
       'routeAutoDetectInterface': routeAutoDetectInterface,
       'routeRules': routeRules.map((r) => r.toJson()).toList(),
+      'substoreEnabled': substoreEnabled,
+      'substorePort': substorePort,
+      'substoreAutoStart': substoreAutoStart,
+      'substoreDataDir': substoreDataDir,
+      'substoreNodeBinary': substoreNodeBinary,
     };
   }
 
@@ -251,6 +278,11 @@ class AppSettings {
       routeAutoDetectInterface:
           (json['routeAutoDetectInterface'] as bool?) ?? true,
       routeRules: _parseRouteRules(json['routeRules']),
+      substoreEnabled: (json['substoreEnabled'] as bool?) ?? false,
+      substorePort: (json['substorePort'] as num?)?.toInt() ?? 3001,
+      substoreAutoStart: (json['substoreAutoStart'] as bool?) ?? false,
+      substoreDataDir: (json['substoreDataDir'] as String?) ?? '',
+      substoreNodeBinary: (json['substoreNodeBinary'] as String?) ?? '',
     );
   }
 

@@ -110,6 +110,23 @@ Merdian 已整合 sing-box-subscribe 的「配置模板 → config.json」能力
 
 > 本机外部网络访问（Google 等服务）需经 FlClash；OpenWrt 部署走局域网直连，不受代理影响。
 
+### 内嵌 Sub-Store（方案A）
+
+Merdian 通过「Sub-Store」侧边栏页面把 [Sub-Store](https://github.com/sub-store-org/Sub-Store) 的完整前后端内嵌为本地服务：
+
+- **随包运行时**：`tool/substore/` 提供 `substore.js`（官方 2.44.35 Node 后端 bundle）与预构建的 `frontend/`（Vue 前端 dist）。打包时 `scripts/package_windows.sh --with-substore` 会把它们连同便携 `node.exe` 一起拷入安装包的 `substore/` 子目录。
+- **单端口托管**：`SubStoreService` 以 `node substore.js` 启动后端，并用 `SUB_STORE_BACKEND_MERGE=true` + `SUB_STORE_FRONTEND_PATH` + `SUB_STORE_FRONTEND_BACKEND_PATH=/` 让其 UI 与 `/api/` 在同一端口（默认 `3001`）服务；健康检查命中 `/api/utils/env`。
+- **页面**：`Sub-Store` 页用 `webview_windows` 内嵌 `http://127.0.0.1:3001`，提供启动/停止/重启、端口与状态徽章、外部浏览器打开、进程日志控制台；未启动时显示「启动服务」空状态。
+- **数据与安全**：Sub-Store 的订阅与 token 存储在其自身数据目录（`<appSupport>/substore`），Merdian 不记录、不序列化任何密钥。
+
+打包命令（Windows，需 Flutter + Go + MinGW + Inno Setup）：
+
+```bash
+bash scripts/package_windows.sh --require-core --with-substore
+```
+
+产物位于 `dist/windows/`：`Merdian-setup.exe`、`Merdian-windows-x64-portable.zip`。`node.exe` 因体积较大不入库，`--with-substore` 会从本机 Node 安装或 `NODE_EXE` 指定路径自动拷贝。
+
 ## 已知限制
 
 - macOS 的 utun 虚拟网卡要求进程具备 **真实 euid 0**。注意：`do shell script ... with administrator privileges` 只会"认证"用户，命令仍以登录用户（uid 501）身份运行，无法创建 utun（会报 `Connect: operation not permitted`）。Merdian 因此采用与 FlClash 相同的 **setuid-root 助手**方案：

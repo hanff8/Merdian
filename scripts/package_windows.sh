@@ -18,6 +18,8 @@ STRICT_CORE=0
 SKIP_INSTALLERS=0
 SING_BOX_EXE="${SING_BOX_EXE:-}"
 FLUTTER_BIN="${FLUTTER_BIN:-}"
+WITH_SUBSTORE=0
+NODE_EXE="${NODE_EXE:-}"
 
 log()  { printf '\n==> %s\n' "$*"; }
 warn() { printf '\n[warn] %s\n' "$*" >&2; }
@@ -34,6 +36,8 @@ Options:
   --skip-installers    Skip WiX/Inno Setup installer generation.
   --out-dir DIR        Override dist/windows output directory.
   --sing-box-exe FILE  Bundle an external sing-box.exe into the portable folder.
+  --with-substore      Bundle the embedded Sub-Store runtime (node.exe +
+                       tool/substore) so the built-in Sub-Store panel works.
   -h, --help           Show this help.
 
 Environment:
@@ -41,6 +45,7 @@ Environment:
   SING_BOX_EXE     Same as --sing-box-exe.
   ISCC             Path to Inno Setup 6 ISCC.exe.
   WIX_BIN          Directory containing WiX v3 heat.exe/candle.exe/light.exe.
+  NODE_EXE         Path to a portable node.exe to bundle for Sub-Store.
 
 Notes:
   This script never asks for or stores deployment passwords. The OpenWrt
@@ -56,6 +61,7 @@ while [[ $# -gt 0 ]]; do
     --skip-installers) SKIP_INSTALLERS=1; shift ;;
     --out-dir)       DIST_DIR="$2"; shift 2 ;;
     --sing-box-exe)  SING_BOX_EXE="$2"; shift 2 ;;
+    --with-substore) WITH_SUBSTORE=1; shift ;;
     -h|--help)       usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
@@ -197,6 +203,34 @@ if [[ -n "${EXTERNAL_SOURCE}" ]]; then
   fi
 fi
 
+SUBSTORE_MODE="none"
+if [[ "${WITH_SUBSTORE}" == "1" ]]; then
+  SUBSTORE_SRC="${ROOT_DIR}/tool/substore"
+  [[ -f "${SUBSTORE_SRC}/substore.js" ]] || die "--with-substore set but ${SUBSTORE_SRC}/substore.js is missing"
+  [[ -d "${SUBSTORE_SRC}/frontend" ]] || die "--with-substore set but ${SUBSTORE_SRC}/frontend is missing"
+  SUBSTORE_STAGE="${STAGE_DIR}/substore"
+  mkdir -p "${SUBSTORE_STAGE}/frontend"
+  cp "${SUBSTORE_SRC}/substore.js" "${SUBSTORE_STAGE}/substore.js"
+  cp -R "${SUBSTORE_SRC}/frontend/." "${SUBSTORE_STAGE}/frontend/"
+  # Locate a portable node.exe to bundle next to substore.js.
+  BUNDLED_NODE=""
+  if [[ -n "${NODE_EXE}" && -f "${NODE_EXE}" ]]; then
+    BUNDLED_NODE="${NODE_EXE}"
+  elif command -v node >/dev/null 2>&1; then
+    BUNDLED_NODE="$(command -v node)"
+  elif [[ -f "/c/Program Files/nodejs/node.exe" ]]; then
+    BUNDLED_NODE="/c/Program Files/nodejs/node.exe"
+  elif [[ -f "${ROOT_DIR}/tool/substore/node.exe" ]]; then
+    BUNDLED_NODE="${ROOT_DIR}/tool/substore/node.exe"
+  fi
+  if [[ -n "${BUNDLED_NODE}" && -f "${BUNDLED_NODE}" ]]; then
+    cp "${BUNDLED_NODE}" "${SUBSTORE_STAGE}/node.exe"
+    SUBSTORE_MODE="embedded (node.exe + Sub-Store $(cat "${SUBSTORE_SRC}/VERSION" 2>/dev/null || echo unknown))"
+  else
+    warn "Sub-Store bundled without node.exe. Place node.exe in ${SUBSTORE_STAGE} or set NODE_EXE=/path/to/node.exe."
+    SUBSTORE_MODE="assets only (node.exe missing)"
+  fi
+fi
 cat > "${STAGE_DIR}/PORTABLE_README.txt" <<'README'
 Merdian Windows portable package
 =================================
@@ -206,9 +240,12 @@ Merdian Windows portable package
    - Embedded FFI: keep boxcore.dll next to Merdian.exe.
    - External process: keep sing-box.exe next to Merdian.exe and choose
      "external process" in Settings -> Engine driver.
-3. Deployment passwords are not stored in this package. OpenWrt deploy
+3. Sub-Store: the embedded Sub-Store panel (node.exe + substore.js + frontend)
+   lives in the substore/ subfolder. Open Settings -> Sub-Store to start it;
+   the panel is served on http://127.0.0.1:3001 by default.
+4. Deployment passwords are not stored in this package. OpenWrt deploy
    settings remain in the local deploy_settings.json on the host machine.
-4. To reproduce installers, run this build on CI where Go/MinGW, WiX v3 and
+5. To reproduce installers, run this build on CI where Go/MinGW, WiX v3 and
    Inno Setup 6 are available, or use scripts/package_windows.sh with those
    tools installed.
 README
@@ -278,6 +315,7 @@ COMMIT="$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || printf 'unk
   printf 'flutter: %s\n' "$(flutter --version | head -n 1)"
   printf 'sing-box target version: %s\n' "${SING_BOX_VERSION}"
   printf 'core mode: %s\n' "${CORE_MODE}"
+  printf 'sub-store: %s\n' "${SUBSTORE_MODE}"
   printf 'portable archive: %s\n' "${ARCHIVE}"
   printf 'installers: WiX/Inno Setup built only when available on this host\n'
 } > "${DIST_DIR}/manifest.txt"

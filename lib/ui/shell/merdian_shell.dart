@@ -13,6 +13,7 @@ import '../screens/nodes_screen.dart';
 import '../screens/profiles_screen.dart';
 import '../screens/routing_screen.dart';
 import '../screens/settings_screen.dart';
+import '../screens/substore_screen.dart';
 import '../screens/template_deploy_screen.dart';
 import '../theme/merdian_theme.dart';
 import 'app_title_bar.dart';
@@ -44,6 +45,7 @@ class _MerdianShellState extends State<MerdianShell> {
       5 => RoutingScreen(controller: ctrl),
       6 => SettingsScreen(controller: ctrl),
       7 => TemplateDeployScreen(controller: ctrl),
+      8 => SubStoreScreen(controller: ctrl),
       _ => DashboardScreen(
           controller: ctrl,
           onOpenNodes: () => setState(() => _selectedIndex = 1),
@@ -99,6 +101,7 @@ class _MerdianShellState extends State<MerdianShell> {
         final navIndex = _selectedIndex == 7
             ? 6
             : (_selectedIndex > 5 ? 0 : _selectedIndex);
+        // 移动端无 Sub-Store destination（index 8），归 0 避免越界。
         return Scaffold(
           backgroundColor: mc.canvas,
           appBar: AppBar(
@@ -252,6 +255,7 @@ class _DesktopSidebar extends StatelessWidget {
       (Icons.alt_route_rounded, '路由与 DNS', null),
       (Icons.settings_outlined, '核心设置', null),
       (Icons.cloud_upload_outlined, '模板与部署', null),
+      (Icons.dns_outlined, 'Sub-Store', null),
     ];
 
     return Container(

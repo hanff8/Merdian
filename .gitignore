@@ -45,6 +45,9 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
+# Bundled Sub-Store Node runtime (fetched/copied at package time, ~100MB)
+/tool/substore/node.exe
+
 # Generated native core libraries — rebuild with ./scripts/build_core.sh
 /native/macos/libboxcore.dylib
 /native/macos/merdian-tun-helper
@@ -57,3 +60,6 @@ app.*.map.json
 # Golden test failure artifacts
 /test/failures/
 .team/
+
+# Sub-Store runtime data (local test)
+/tool/substore/ssdata/

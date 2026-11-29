@@ -16,6 +16,7 @@ import '../core/models/telemetry_snapshot.dart';
 import '../core/parser/share_uri_parser.dart';
 import '../core/parser/subscription_fetcher.dart';
 import '../core/storage/storage_service.dart';
+import '../core/substore/substore_service.dart';
 import '../core/system_proxy/system_proxy_manager.dart';
 import '../core/tun/macos_tun_helper.dart';
 
@@ -34,6 +35,10 @@ class AppController extends ChangeNotifier {
   final SystemProxyManager _systemProxy;
   final SubscriptionFetcher _fetcher;
   final MacosTunHelper _macosTunHelper = MacosTunHelper();
+
+  // Sub-Store 内嵌后端服务
+  late final SubStoreService _substore = SubStoreService();
+  SubStoreService get substore => _substore;
 
   /// Installs/upgrades the setuid-root TUN helper on demand and points it at
   /// the current app-support directory. Prompts for admin only on (re)install.
@@ -180,7 +185,53 @@ class AppController extends ChangeNotifier {
       '${version.isNotEmpty ? " (sing-box $version)" : ""}',
     );
 
+    _syncSubstoreSettings();
+    if (_settings.substoreEnabled && _settings.substoreAutoStart) {
+      unawaited(_substore.start());
+    }
+
     _initialized = true;
+    notifyListeners();
+  }
+
+  /// 根据当前设置同步 Sub-Store 服务参数（端口/数据目录/自定义 Node）。
+  void _syncSubstoreSettings() {
+    _substore.port = _settings.substorePort;
+    _substore.nodeBinary = _settings.substoreNodeBinary;
+    if (_settings.substoreDataDir.trim().isNotEmpty) {
+      _substore.dataDir = _settings.substoreDataDir.trim();
+    } else {
+      _storage.getBaseDir().then((base) {
+        _substore.dataDir = '$base/substore';
+      });
+    }
+  }
+
+  /// 设置变更后重启/应用 Sub-Store 服务。
+  Future<void> applySubstoreSettings() async {
+    final wasRunning = _substore.isRunning;
+    await _substore.stop();
+    _syncSubstoreSettings();
+    if (_settings.substoreEnabled && wasRunning) {
+      await _substore.start();
+    }
+    notifyListeners();
+  }
+
+  Future<void> startSubstore() async {
+    _syncSubstoreSettings();
+    await _substore.start();
+    notifyListeners();
+  }
+
+  Future<void> stopSubstore() async {
+    await _substore.stop();
+    notifyListeners();
+  }
+
+  Future<void> restartSubstore() async {
+    _syncSubstoreSettings();
+    await _substore.restart();
     notifyListeners();
   }
 
@@ -1248,6 +1299,7 @@ class AppController extends ChangeNotifier {
         (dir) => _macosTunHelper.stop(dir).catchError((_) {}),
       );
     }
+    unawaited(_substore.dispose());
     super.dispose();
   }
 }
