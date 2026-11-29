@@ -252,7 +252,14 @@ class AppController extends ChangeNotifier {
 
   List<ProxyGroup> get displayGroups {
     if (isConnected && _runtimeGroups.isNotEmpty) {
-      return _runtimeGroups;
+      // sing-box 的 Clash API 总会自动注入一个同时包含全部节点的 GLOBAL
+      // selector。它不是用户定义的策略组，规则分流下展示它会让人误以为
+      // 正在走“全局代理”。这里把它过滤掉，只保留用户自己的策略组
+      // （proxy selector / auto urltest 等）；若过滤后为空则原样返回，
+      // 避免某些自定义配置只有 GLOBAL 可点。
+      final userGroups =
+          _runtimeGroups.where((g) => g.name != 'GLOBAL').toList();
+      return userGroups.isEmpty ? _runtimeGroups : userGroups;
     }
     final profile = activeProfile;
     if (profile == null) return const [];
@@ -701,13 +708,35 @@ class AppController extends ChangeNotifier {
 
     try {
       final tags = targetTags ?? activeNodes.map((n) => n.tag).toList();
-      const concurrency = 5;
-      for (var i = 0; i < tags.length; i += concurrency) {
-        final chunk = tags.skip(i).take(concurrency);
-        await Future.wait(chunk.map(testNodeDelay));
-      }
-      if (isConnected) {
+
+      if (isConnected && _clashApi != null) {
+        // 一次批量探测：内部并发分块，单点失败/超时不影响其它节点。
+        // 组名/特殊项（proxy/GLOBAL/auto/direct 等）由 client 内部跳过，
+        // 因此调用方应传入真实成员 outbound 的 tag（如 selector 的 .all）。
+        final results = await _clashApi!.testDelayBatch(
+          tags,
+          testUrl: _settings.latencyTestUrl,
+          timeoutMs: _settings.latencyTimeoutMs,
+          concurrency: 8,
+        );
+        for (final tag in tags) {
+          final measured = results[tag];
+          if (measured != null) {
+            _delaysMs[tag] = measured;
+            await _persistNodeLatency(tag, measured);
+          } else {
+            // 未返回（失败/超时/被跳过）→ 清除旧值，避免残留"假在线"延迟
+            _delaysMs.remove(tag);
+          }
+        }
         await _refreshProxiesFromApi();
+      } else {
+        // 未连接内核时退化为逐节点 TCP 探测（保持原行为）。
+        const concurrency = 5;
+        for (var i = 0; i < tags.length; i += concurrency) {
+          final chunk = tags.skip(i).take(concurrency);
+          await Future.wait(chunk.map(testNodeDelay));
+        }
       }
     } finally {
       _isBatchTesting = false;

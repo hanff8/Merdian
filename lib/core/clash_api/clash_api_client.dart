@@ -165,12 +165,75 @@ class ClashApiClient {
     }
   }
 
+  /// Error phrases emitted by Clash-compatible APIs when the requested name is
+  /// not an actual outbound/proxy (e.g. it is a group, or already gone). These
+  /// are expected and must be skipped quietly rather than treated as failures.
+  static const List<String> _notAProxyPhrases = [
+    'not a valid proxy',
+    'no such proxy',
+    'proxy not found',
+    'not found',
+    'is a group',
+    'not a valid',
+  ];
+
+  /// Heuristic: a tag/name is "safe to probe" as an individual outbound.
+  ///
+  /// Group/selector containers (auto/urltest/selector/GLOBAL/'proxy'/'direct')
+  /// have no direct latency of their own and the /delay endpoint may 400 on
+  /// them, so they are skipped. Empty/whitespace names are also skipped.
+  static bool isProbeableName(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    switch (trimmed.toLowerCase()) {
+      case 'proxy':
+      case 'global':
+      case 'direct':
+      case 'auto':
+      case 'select':
+      case 'selector':
+      case 'urltest':
+      case 'fallback':
+      case 'load-balance':
+      case 'reject':
+      case 'block':
+      case 'dns-out':
+        return false;
+    }
+    return true;
+  }
+
+  /// URI path segment for a proxy name. `Uri.encodeComponent` percent-encodes
+  /// emoji, spaces, parentheses, slashes and CJK, which is what the Clash
+  /// `/proxies/{name}` endpoint expects. Kept as a named helper so the same
+  /// encoding is used by single and batch probing.
+  static String encodeProxyName(String name) => Uri.encodeComponent(name);
+
+  /// Whether an error response body describes a "not a proxy" situation that
+  /// should be skipped quietly (group member mismatch, stale tag, etc).
+  static bool _isNotAProxyBody(String body) {
+    final lower = body.toLowerCase();
+    for (final phrase in _notAProxyPhrases) {
+      if (lower.contains(phrase)) return true;
+    }
+    return false;
+  }
+
+  /// Probe the latency of a single outbound via the Clash
+  /// `GET /proxies/{name}/delay` endpoint.
+  ///
+  /// Returns the measured delay in milliseconds, or `null` when the probe could
+  /// not produce a usable result. This method never throws: timeouts, non-200
+  /// responses, malformed JSON, "not a valid proxy" error bodies and socket
+  /// errors all resolve to `null`.
   Future<int?> testDelay(
     String proxyName, {
     required String testUrl,
     int timeoutMs = 5000,
   }) async {
-    final encoded = Uri.encodeComponent(proxyName);
+    final name = proxyName.trim();
+    if (name.isEmpty) return null;
+    final encoded = encodeProxyName(name);
     try {
       final resp = await _http
           .get(
@@ -181,16 +244,79 @@ class ClashApiClient {
             headers: _headers,
           )
           .timeout(Duration(milliseconds: timeoutMs + 1200));
+
+      // Non-200 (400/404/502/...) → no result. If the body says the target is
+      // not a proxy, that is expected; either way we just return null quietly.
       if (resp.statusCode != 200) return null;
-      final map = jsonDecode(resp.body);
+
+      final map = jsonDecode(utf8.decode(resp.bodyBytes));
       if (map is Map) {
+        final error = map['error'];
+        if (error is String && _isNotAProxyBody(error)) return null;
         final delay = (map['delay'] as num?)?.toInt();
         if (delay != null && delay > 0) return delay;
       }
     } catch (_) {
+      // Timeout, socket error, malformed JSON — never propagate.
       return null;
     }
     return null;
+  }
+
+  /// Probe many outbounds concurrently, returning `{name: delayMs}` for each
+  /// successful probe only.
+  ///
+  /// - Runs at most [concurrency] probes in flight at once (clamped to >= 1).
+  /// - A single outbound failing/timing out never aborts the batch; failures
+  ///   are simply absent from the result map.
+  /// - Non-probeable names (groups/selectors, blanks) are skipped up front.
+  /// - Duplicated names are de-duplicated (first occurrence wins).
+  ///
+  /// The returned map uses the ORIGINAL (untrimmed) name as key so the caller
+  /// can match results back to its own tag list verbatim.
+  Future<Map<String, int>> testDelayBatch(
+    List<String> names, {
+    required String testUrl,
+    int timeoutMs = 5000,
+    int concurrency = 8,
+  }) async {
+    final results = <String, int>{};
+    if (names.isEmpty) return results;
+
+    // Preserve original name -> trimmed probe name; skip blanks/groups/dupes.
+    final probeTargets = <MapEntry<String, String>>[];
+    final seen = <String>{};
+    for (final raw in names) {
+      final trimmed = raw.trim();
+      if (!isProbeableName(trimmed)) continue;
+      if (!seen.add(trimmed)) continue;
+      probeTargets.add(MapEntry(raw, trimmed));
+    }
+    if (probeTargets.isEmpty) return results;
+
+    final limit = concurrency < 1 ? 1 : concurrency;
+
+    for (var i = 0; i < probeTargets.length; i += limit) {
+      final chunk = probeTargets.skip(i).take(limit);
+      final chunkResults = await Future.wait(
+        chunk.map((entry) async {
+          final delay = await testDelay(
+            entry.value,
+            testUrl: testUrl,
+            timeoutMs: timeoutMs,
+          );
+          return MapEntry<String, int?>(entry.key, delay);
+        }),
+      );
+      for (final r in chunkResults) {
+        final delay = r.value;
+        if (delay != null && delay > 0) {
+          results[r.key] = delay;
+        }
+      }
+    }
+
+    return results;
   }
 
   Future<void> setRoutingMode(RoutingMode mode) async {
