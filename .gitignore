@@ -55,3 +55,4 @@ app.*.map.json
 
 # Golden test failure artifacts
 /test/failures/
+.team/
