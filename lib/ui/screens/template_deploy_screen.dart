@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/config/route_editor.dart';
 import '../../core/config/subscribe_template.dart';
+import '../../core/config/template_fetcher.dart';
 import '../../core/config/subscribe_template_synthesizer.dart';
 import '../../core/deploy/openwrt_deployer.dart';
 import '../../core/models/deploy_settings.dart';
@@ -213,6 +215,34 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
     }
   }
 
+  Future<void> _previewConfig() async {
+    final raw = _jsonController.text;
+    if (raw.trim().isEmpty) {
+      _showError('请先在模板页生成配置');
+      return;
+    }
+    String formatted;
+    try {
+      formatted = const JsonEncoder.withIndent('  ').convert(jsonDecode(raw));
+    } catch (_) {
+      formatted = raw;
+    }
+    final host = _hostController.text.trim();
+    final port = _portController.text.trim();
+    final target = port.isEmpty ? host : '$host:$port';
+    final byteLength = utf8.encode(formatted).length;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => _PreviewDialog(
+        configText: formatted,
+        target: target,
+        remoteConfigPath: _pathController.text.trim(),
+        serviceName: _serviceController.text.trim(),
+        byteLength: byteLength,
+      ),
+    );
+  }
+
   void _clearJson() {
     setState(() {
       _jsonController.clear();
@@ -298,6 +328,79 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
       _showError('导入模板失败：$e');
     } finally {
       input.dispose();
+    }
+  }
+
+  /// 从远程 URL 拉取模板并保存为自定义模板。
+  Future<void> _importTemplateFromUrl() async {
+    final input = TextEditingController();
+    final url = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('从 URL 导入模板'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: TextField(
+              controller: input,
+              autofocus: true,
+              style: MerdianTheme.mono(size: 12),
+              decoration: const InputDecoration(
+                labelText: '模板 URL',
+                hintText: 'https://example.com/template.json',
+                alignLabelWithHint: true,
+              ),
+            ),
+          ),
+          actions: [
+            _ConsoleButton(
+              label: '取消',
+              icon: Icons.close_outlined,
+              onPressed: () => Navigator.of(dialogContext).pop(),
+            ),
+            _ConsoleButton(
+              label: '拉取',
+              icon: Icons.cloud_download_outlined,
+              filled: true,
+              onPressed: () {
+                final text = input.text.trim();
+                Navigator.of(dialogContext).pop(text.isEmpty ? null : text);
+              },
+            ),
+          ],
+        );
+      },
+    );
+    input.dispose();
+    if (url == null || url.trim().isEmpty) return;
+
+    _showInfo('正在从 URL 拉取模板…');
+    try {
+      final result = await TemplateFetcher().fetchTemplate(url);
+      final template = SubscribeTemplate(
+        id: 'custom-${DateTime.now().millisecondsSinceEpoch}',
+        name: result.name.isEmpty
+            ? '自定义模板 ${_templates.length + 1}'
+            : result.name,
+        description: result.description,
+        configJson: result.configJson,
+        isBuiltIn: false,
+      );
+      final updated = <SubscribeTemplate>[
+        ..._templates.where((item) => item.id != template.id),
+        template,
+      ];
+      await _storage.saveTemplates(updated);
+      if (!mounted) return;
+      setState(() {
+        _templates = updated;
+        _selectedTemplateId = template.id;
+      });
+      _showInfo('远程模板已导入并设为当前模板');
+    } on TemplateFetchException catch (e) {
+      _showError(e.isNetwork ? '网络错误：${e.message}' : '模板格式错误：${e.message}');
+    } catch (e) {
+      _showError('从 URL 导入模板失败：$e');
     }
   }
 
@@ -462,7 +565,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
           child: Align(
             alignment: Alignment.centerLeft,
             child: _TabStrip(
-              labels: const <String>['模板生成', 'OpenWrt 部署'],
+              labels: const <String>['模板生成', 'OpenWrt 部署', '路由编辑'],
               selectedIndex: _selectedTab,
               onSelect: (index) => setState(() => _selectedTab = index),
             ),
@@ -489,6 +592,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                 },
                 onGenerate: _generateConfig,
                 onImport: _importTemplate,
+                onImportFromUrl: _importTemplateFromUrl,
                 onCopyJson: _copyJson,
                 onFormatJson: _formatJson,
                 onClearJson: _clearJson,
@@ -517,6 +621,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                   label: '推送配置',
                   action: (deployer, config) => deployer.pushConfig(config),
                 ),
+                onPreview: _previewConfig,
                 onStart: () => _runDeploy(
                   label: '启动服务',
                   action: (deployer) => deployer.controlService('start'),
@@ -536,6 +641,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                   action: (deployer) => deployer.serviceStatus(),
                 ),
               ),
+              _RouteTab(jsonController: _jsonController),
             ],
           ),
         ),
@@ -1047,6 +1153,7 @@ class _TemplateTab extends StatelessWidget {
     required this.onSelectTemplate,
     required this.onGenerate,
     required this.onImport,
+    required this.onImportFromUrl,
     required this.onCopyJson,
     required this.onFormatJson,
     required this.onClearJson,
@@ -1065,6 +1172,7 @@ class _TemplateTab extends StatelessWidget {
   final ValueChanged<String> onSelectTemplate;
   final VoidCallback onGenerate;
   final VoidCallback onImport;
+  final VoidCallback onImportFromUrl;
   final VoidCallback onCopyJson;
   final VoidCallback onFormatJson;
   final VoidCallback onClearJson;
@@ -1140,6 +1248,12 @@ class _TemplateTab extends StatelessWidget {
                           label: '导入模板',
                           icon: Icons.file_upload_outlined,
                           onPressed: generating ? null : onImport,
+                        ),
+                        const SizedBox(width: 8),
+                        _ConsoleButton(
+                          label: '从 URL 导入',
+                          icon: Icons.cloud_download_outlined,
+                          onPressed: generating ? null : onImportFromUrl,
                         ),
                       ],
                     ),
@@ -1354,6 +1468,7 @@ class _DeployTab extends StatelessWidget {
     required this.onTestConnection,
     required this.onPushAndStart,
     required this.onPushConfig,
+    required this.onPreview,
     required this.onStart,
     required this.onStop,
     required this.onRestart,
@@ -1373,6 +1488,7 @@ class _DeployTab extends StatelessWidget {
   final VoidCallback onTestConnection;
   final VoidCallback onPushAndStart;
   final VoidCallback onPushConfig;
+  final VoidCallback onPreview;
   final VoidCallback onStart;
   final VoidCallback onStop;
   final VoidCallback onRestart;
@@ -1474,6 +1590,11 @@ class _DeployTab extends StatelessWidget {
                   label: '推送配置',
                   icon: Icons.cloud_upload_outlined,
                   onPressed: enabled ? onPushConfig : null,
+                ),
+                _ConsoleButton(
+                  label: '预览配置',
+                  icon: Icons.visibility_outlined,
+                  onPressed: enabled ? onPreview : null,
                 ),
                 _ConsoleButton(
                   label: '启动',
@@ -1674,6 +1795,704 @@ class _ResultPanel extends StatelessWidget {
   }
 }
 
+
+/// 路由编辑页签：编辑策略组（selector/urltest）与路由规则（route.rules）。
+class _RouteTab extends StatefulWidget {
+  const _RouteTab({required this.jsonController});
+
+  final TextEditingController jsonController;
+
+  @override
+  State<_RouteTab> createState() => _RouteTabState();
+}
+
+class _RouteTabState extends State<_RouteTab> {
+  Map<String, dynamic>? _config;
+  String? _parseError;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.jsonController.addListener(_syncFromController);
+    _syncFromController();
+  }
+
+  @override
+  void dispose() {
+    widget.jsonController.removeListener(_syncFromController);
+    super.dispose();
+  }
+
+  void _syncFromController() {
+    final text = widget.jsonController.text.trim();
+    Map<String, dynamic>? parsed;
+    String? error;
+    if (text.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is Map<String, dynamic>) {
+          parsed = decoded;
+        } else if (decoded is Map) {
+          parsed = decoded.cast<String, dynamic>();
+        } else {
+          error = '配置根节点不是对象';
+        }
+      } catch (e) {
+        error = 'JSON 解析失败';
+      }
+    }
+    if (mounted) {
+      setState(() {
+        _config = parsed;
+        _parseError = error;
+      });
+    }
+  }
+
+  void _apply(
+    Map<String, dynamic> Function(Map<String, dynamic> config) mutate, {
+    String message = '路由已更新',
+  }) {
+    final config = _config;
+    if (config == null) return;
+    try {
+      final next = mutate(config);
+      widget.jsonController.text = encodeConfig(next);
+      setState(() {
+        _config = next;
+        _parseError = null;
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(milliseconds: 1400),
+        ),
+      );
+    } catch (e) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(content: Text('操作失败：$e')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final config = _config;
+    if (config == null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.alt_route_outlined, size: 40, color: mc.inkMuted),
+            const SizedBox(height: 12),
+            Text(
+              _parseError ?? '请先在模板页生成配置',
+              style: TextStyle(fontSize: 13, color: mc.inkSecondary),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _parseError == null
+                  ? '生成后可在此编辑策略组与路由规则'
+                  : '请回到「模板生成」页签修正 JSON 后重试',
+              style: TextStyle(fontSize: 12, color: mc.inkMuted),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final groups = readStrategyGroups(config);
+    final rules = readRules(config);
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
+      children: [
+        _PanelCard(
+          header: const _CardHeading(
+            title: '策略组',
+            description: 'selector / urltest 出站组；可编辑 tag、成员与类型。',
+          ),
+          children: [
+            const SizedBox(height: 14),
+            if (groups.isEmpty)
+              Text(
+                '暂无策略组，点击下方按钮新增。',
+                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+              )
+            else
+              for (var i = 0; i < groups.length; i++)
+                _buildGroupCard(context, groups[i], i),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _ConsoleButton(
+                label: '新增策略组',
+                icon: Icons.add_circle_outline,
+                onPressed: () => _showGroupDialog(context, null),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _PanelCard(
+          header: const _CardHeading(
+            title: '路由规则',
+            description: '按顺序匹配；越靠前越优先，可上移/下移调整顺序。',
+          ),
+          children: [
+            const SizedBox(height: 14),
+            if (rules.isEmpty)
+              Text(
+                '暂无路由规则，点击下方按钮新增。',
+                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+              )
+            else
+              for (var i = 0; i < rules.length; i++)
+                _buildRuleCard(context, rules[i], i, rules.length),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _ConsoleButton(
+                label: '新增规则',
+                icon: Icons.add_circle_outline,
+                onPressed: () => _showRuleDialog(context, null, -1),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildGroupCard(
+    BuildContext context,
+    StrategyGroup group,
+    int index,
+  ) {
+    final mc = context.mc;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                group.type == 'urltest'
+                    ? Icons.speed_outlined
+                    : Icons.call_split_outlined,
+                size: 15,
+                color: mc.accent,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                group.tag.isEmpty ? '（无 tag）' : group.tag,
+                style: MerdianTheme.mono(
+                  size: 12.5,
+                  weight: FontWeight.w600,
+                  color: mc.inkPrimary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              _RouteChip(label: group.type, tone: mc.accent),
+              const Spacer(),
+              _IconActionButton(
+                icon: Icons.edit_outlined,
+                tooltip: '编辑策略组',
+                onPressed: () => _showGroupDialog(context, group),
+              ),
+              _IconActionButton(
+                icon: Icons.delete_outline,
+                tooltip: '删除策略组',
+                onPressed: () => _apply(
+                  (c) => removeStrategyGroup(c, index),
+                  message: '已删除策略组',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('成员', style: TextStyle(fontSize: 11, color: mc.inkSecondary)),
+          const SizedBox(height: 4),
+          group.members.isEmpty
+              ? Text('（无成员）',
+                  style: TextStyle(fontSize: 11.5, color: mc.inkMuted))
+              : Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final m in group.members)
+                      _RouteChip(label: m, tone: mc.inkSecondary),
+                  ],
+                ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRuleCard(
+    BuildContext context,
+    Map<String, dynamic> rule,
+    int index,
+    int total,
+  ) {
+    final mc = context.mc;
+    final conditions = ruleMatchConditions(rule);
+    final outbound = ruleOutbound(rule);
+    final isAction = rule['action'] != null && outbound == null;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 26,
+            child: Text(
+              (index + 1).toString(),
+              style: MerdianTheme.tabular(size: 12, color: mc.inkMuted),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (conditions.isEmpty)
+                  Text('动作步骤',
+                      style: TextStyle(fontSize: 12, color: mc.inkMuted))
+                else
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final entry in conditions.entries)
+                        _RouteChip(
+                          label: _formatCondition(entry.key, entry.value),
+                          tone: mc.inkSecondary,
+                        ),
+                    ],
+                  ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(Icons.arrow_forward, size: 13, color: mc.inkMuted),
+                    const SizedBox(width: 6),
+                    Text(
+                      isAction
+                          ? '动作：${rule['action']}'
+                          : '目标：${outbound ?? '（未设置）'}',
+                      style: MerdianTheme.mono(
+                        size: 11.5,
+                        color: isAction ? mc.inkMuted : mc.inkPrimary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          _IconActionButton(
+            icon: Icons.arrow_upward,
+            tooltip: '上移',
+            onPressed: index == 0
+                ? () {}
+                : () => _apply((c) => moveRuleUp(c, index)),
+          ),
+          _IconActionButton(
+            icon: Icons.arrow_downward,
+            tooltip: '下移',
+            onPressed: index >= total - 1
+                ? () {}
+                : () => _apply((c) => moveRuleDown(c, index)),
+          ),
+          _IconActionButton(
+            icon: Icons.edit_outlined,
+            tooltip: '编辑规则',
+            onPressed: () => _showRuleDialog(context, rule, index),
+          ),
+          _IconActionButton(
+            icon: Icons.delete_outline,
+            tooltip: '删除规则',
+            onPressed: () =>
+                _apply((c) => removeRule(c, index), message: '已删除规则'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatCondition(String key, dynamic value) {
+    final text = value is List ? value.join(', ') : value.toString();
+    return '$key: $text';
+  }
+
+  Future<void> _showGroupDialog(
+    BuildContext context,
+    StrategyGroup? group,
+  ) async {
+    final config = _config;
+    if (config == null) return;
+    final tags = outboundTags(config);
+    final result = await showDialog<_GroupDraft>(
+      context: context,
+      builder: (_) => _GroupDialog(tags: tags, group: group),
+    );
+    if (result == null) return;
+    if (group == null) {
+      _apply(
+        (c) => addStrategyGroup(
+          c,
+          tag: result.tag,
+          type: result.type,
+          members: result.members,
+        ),
+        message: '已新增策略组',
+      );
+    } else {
+      _apply(
+        (c) => updateStrategyGroup(
+          c,
+          group.index,
+          tag: result.tag,
+          type: result.type,
+          members: result.members,
+        ),
+        message: '已更新策略组',
+      );
+    }
+  }
+
+  Future<void> _showRuleDialog(
+    BuildContext context,
+    Map<String, dynamic>? rule,
+    int index,
+  ) async {
+    final config = _config;
+    if (config == null) return;
+    final tags = outboundTags(config);
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _RuleDialog(tags: tags, rule: rule),
+    );
+    if (result == null) return;
+    if (index < 0) {
+      _apply((c) => addRule(c, result), message: '已新增规则');
+    } else {
+      _apply((c) => updateRule(c, index, result), message: '已更新规则');
+    }
+  }
+}
+
+/// 小标签样式。
+class _RouteChip extends StatelessWidget {
+  const _RouteChip({required this.label, required this.tone});
+
+  final String label;
+  final Color tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: mc.surface,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: mc.border),
+      ),
+      child: Text(
+        label,
+        style: MerdianTheme.mono(size: 11, color: tone),
+      ),
+    );
+  }
+}
+
+class _GroupDraft {
+  const _GroupDraft({
+    required this.tag,
+    required this.type,
+    required this.members,
+  });
+
+  final String tag;
+  final String type;
+  final List<String> members;
+}
+
+/// 策略组新增/编辑对话框。
+class _GroupDialog extends StatefulWidget {
+  const _GroupDialog({required this.tags, this.group});
+
+  final List<String> tags;
+  final StrategyGroup? group;
+
+  @override
+  State<_GroupDialog> createState() => _GroupDialogState();
+}
+
+class _GroupDialogState extends State<_GroupDialog> {
+  late final TextEditingController _tagController =
+      TextEditingController(text: widget.group?.tag ?? '');
+  late String _type = widget.group?.type ?? 'selector';
+  late final Set<String> _selectedMembers =
+      (widget.group?.members ?? const <String>[]).toSet();
+
+  @override
+  void dispose() {
+    _tagController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return AlertDialog(
+      title: Text(widget.group == null ? '新增策略组' : '编辑策略组'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _DeployField(
+              controller: _tagController,
+              label: '策略组 tag',
+              enabled: true,
+              helperText: '例如 proxy / auto',
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '类型',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: mc.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'selector', label: Text('selector')),
+                ButtonSegment(value: 'urltest', label: Text('urltest')),
+              ],
+              selected: {_type},
+              onSelectionChanged: (s) => setState(() => _type = s.first),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              '成员（从现有 outbound tag 选择）',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: mc.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: SingleChildScrollView(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tag in widget.tags)
+                      FilterChip(
+                        label: Text(tag),
+                        selected: _selectedMembers.contains(tag),
+                        onSelected: (sel) {
+                          setState(() {
+                            if (sel) {
+                              _selectedMembers.add(tag);
+                            } else {
+                              _selectedMembers.remove(tag);
+                            }
+                          });
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final tag = _tagController.text.trim();
+            if (tag.isEmpty) return;
+            Navigator.of(context).pop(
+              _GroupDraft(
+                tag: tag,
+                type: _type,
+                members: _selectedMembers.toList(),
+              ),
+            );
+          },
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 路由规则新增/编辑对话框。
+class _RuleDialog extends StatefulWidget {
+  const _RuleDialog({required this.tags, this.rule});
+
+  final List<String> tags;
+  final Map<String, dynamic>? rule;
+
+  @override
+  State<_RuleDialog> createState() => _RuleDialogState();
+}
+
+class _RuleDialogState extends State<_RuleDialog> {
+  late String _matchKey;
+  late final TextEditingController _valueController;
+  String? _outbound;
+
+  @override
+  void initState() {
+    super.initState();
+    final rule = widget.rule;
+    final conditions =
+        rule == null ? <String, dynamic>{} : ruleMatchConditions(rule);
+    final existingKey =
+        conditions.keys.isNotEmpty ? conditions.keys.first : addableMatchKeys.first;
+    _matchKey = addableMatchKeys.contains(existingKey)
+        ? existingKey
+        : addableMatchKeys.first;
+    final existingValue = conditions.isNotEmpty ? conditions[existingKey] : null;
+    _valueController = TextEditingController(
+      text: existingValue == null
+          ? ''
+          : (existingValue is List
+              ? existingValue.join(', ')
+              : existingValue.toString()),
+    );
+    final ob = rule == null ? null : ruleOutbound(rule);
+    _outbound = ob ?? (widget.tags.isNotEmpty ? widget.tags.first : null);
+  }
+
+  @override
+  void dispose() {
+    _valueController.dispose();
+    super.dispose();
+  }
+
+  List<String> _splitValues() {
+    return _valueController.text
+        .split(RegExp(r'[,\n]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return AlertDialog(
+      title: Text(widget.rule == null ? '新增路由规则' : '编辑路由规则'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '匹配类型',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: mc.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<String>(
+              initialValue: _matchKey,
+              items: [
+                for (final key in addableMatchKeys)
+                  DropdownMenuItem(value: key, child: Text(key)),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _matchKey = v);
+              },
+            ),
+            const SizedBox(height: 12),
+            _DeployField(
+              controller: _valueController,
+              label: '匹配值（多个用逗号分隔）',
+              enabled: true,
+              helperText: '可留空表示仅指定目标',
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '目标 outbound',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: mc.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<String>(
+              initialValue: _outbound,
+              items: [
+                for (final tag in widget.tags)
+                  DropdownMenuItem(value: tag, child: Text(tag)),
+              ],
+              onChanged: (v) => setState(() => _outbound = v),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final rule = <String, dynamic>{};
+            final values = _splitValues();
+            if (values.isNotEmpty) {
+              const scalarKeys = {
+                'port',
+                'clash_mode',
+                'inbound',
+                'protocol',
+                'process_name',
+              };
+              rule[_matchKey] =
+                  scalarKeys.contains(_matchKey) ? values.first : values;
+            }
+            if (_outbound != null) rule['outbound'] = _outbound;
+            Navigator.of(context).pop(rule);
+          },
+          child: const Text('保存'),
+        ),
+      ],
+    );
+  }
+}
 class _LogBlock extends StatelessWidget {
   const _LogBlock({required this.title, required this.text});
 
@@ -1698,6 +2517,132 @@ class _LogBlock extends StatelessWidget {
             text,
             style: MerdianTheme.mono(size: 11.5, color: mc.inkPrimary),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PreviewDialog extends StatelessWidget {
+  const _PreviewDialog({
+    required this.configText,
+    required this.target,
+    required this.remoteConfigPath,
+    required this.serviceName,
+    required this.byteLength,
+  });
+
+  final String configText;
+  final String target;
+  final String remoteConfigPath;
+  final String serviceName;
+  final int byteLength;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final metaStyle = TextStyle(fontSize: 12, color: mc.inkSecondary);
+    return AlertDialog(
+      backgroundColor: mc.surface,
+      title: Text(
+        '预览待推送配置',
+        style: TextStyle(
+          fontSize: 16,
+          fontWeight: FontWeight.w700,
+          color: mc.inkPrimary,
+        ),
+      ),
+      content: SizedBox(
+        width: 680,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _PreviewMetaRow(label: '目标', value: target, style: metaStyle),
+            _PreviewMetaRow(
+              label: '远端路径',
+              value: remoteConfigPath,
+              style: metaStyle,
+            ),
+            _PreviewMetaRow(
+              label: '服务名',
+              value: serviceName,
+              style: metaStyle,
+            ),
+            _PreviewMetaRow(
+              label: '字节数',
+              value: '$byteLength 字节',
+              style: metaStyle,
+            ),
+            const SizedBox(height: 12),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 380),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: mc.surfaceRecessed,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: mc.border),
+              ),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  configText,
+                  style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        _ConsoleButton(
+          label: '复制',
+          icon: Icons.copy_all_outlined,
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: configText));
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('配置已复制到剪贴板')),
+            );
+          },
+        ),
+        _ConsoleButton(
+          label: '关闭',
+          icon: Icons.close_outlined,
+          filled: true,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+      ],
+    );
+  }
+}
+
+class _PreviewMetaRow extends StatelessWidget {
+  const _PreviewMetaRow({
+    required this.label,
+    required this.value,
+    required this.style,
+  });
+
+  final String label;
+  final String value;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 64,
+            child: Text(
+              label,
+              style: TextStyle(fontSize: 12, color: mc.inkMuted),
+            ),
+          ),
+          Expanded(child: SelectableText(value, style: style)),
         ],
       ),
     );
