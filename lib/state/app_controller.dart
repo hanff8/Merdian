@@ -17,6 +17,7 @@ import '../core/parser/share_uri_parser.dart';
 import '../core/parser/subscription_fetcher.dart';
 import '../core/storage/storage_service.dart';
 import '../core/system_proxy/system_proxy_manager.dart';
+import '../core/tun/macos_tun_helper.dart';
 
 class AppController extends ChangeNotifier {
   AppController({
@@ -32,6 +33,11 @@ class AppController extends ChangeNotifier {
   final StorageService _storage;
   final SystemProxyManager _systemProxy;
   final SubscriptionFetcher _fetcher;
+  final MacosTunHelper _macosTunHelper = MacosTunHelper();
+
+  SingBoxEngine? _activeEngine;
+  bool _tunHelperActive = false;
+  bool get isTunHelperActive => _tunHelperActive;
 
   late final FfiSingBoxEngine _ffiEngine = FfiSingBoxEngine();
   late final SubprocessSingBoxEngine _processEngine = SubprocessSingBoxEngine();
@@ -200,6 +206,8 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  Future<SingBoxEngine> _currentEngine() async => _activeEngine ?? _resolveEngine();
+
   // ---------------------------------------------------------------------------
   // Synthesized Config & Effective Proxy Groups / Nodes
   // ---------------------------------------------------------------------------
@@ -306,17 +314,34 @@ class AppController extends ChangeNotifier {
 
     try {
       final engine = await _resolveEngine();
+      _activeEngine = engine;
+      _tunHelperActive = false;
       final workDir = await _storage.getRuntimeWorkDir();
       final configJson = ConfigSynthesizer.synthesize(
         profile: profile,
         settings: _settings,
       );
 
-      _pushAppLog('info', '正在通过 ${engine.driverLabel} 启动隧道...');
-      await engine.start(configJson, workDir: workDir);
+      final useMacosHelper = Platform.isMacOS && _settings.tunEnabled;
+      if (useMacosHelper) {
+        _pushAppLog('info', '正在请求 macOS 管理员授权以创建 utun 虚拟网卡...');
+        await _macosTunHelper.start(workDir: workDir, configJson: configJson);
+        _tunHelperActive = true;
+        _engineStatus = EngineRuntimeStatus(
+          running: true,
+          driverName: '特权 TUN 助手 (root)',
+          coreVersion: _engineStatus.coreVersion,
+          startedAt: DateTime.now(),
+        );
+        _pushAppLog('info', '管理员授权成功，TUN 虚拟网卡已挂载');
+      } else {
+        _pushAppLog('info', '正在通过 ${engine.driverLabel} 启动隧道...');
+        await engine.start(configJson, workDir: workDir);
 
-      // Drain initial startup logs
-      await _pullEngineLogs(engine);
+        // Drain initial startup logs
+        await _pullEngineLogs(engine);
+        _engineStatus = await engine.getStatus();
+      }
 
       // Connect Clash API control plane
       final api = ClashApiClient(
@@ -353,15 +378,20 @@ class AppController extends ChangeNotifier {
         }
       }
 
-      _engineStatus = await engine.getStatus();
       _lifecycleState = TunnelLifecycleState.connected;
-      _startTelemetryPolling(engine);
+      _startTelemetryPolling(useMacosHelper ? null : engine);
       _pushAppLog(
         'info',
         '隧道已就绪 · Mixed 入站 :${_settings.mixedPort} · 控制面 ${_settings.clashApiAddress}',
       );
       notifyListeners();
     } catch (e) {
+      if (_tunHelperActive) {
+        try {
+          await _macosTunHelper.stop(await _storage.getRuntimeWorkDir());
+        } catch (_) {}
+        _tunHelperActive = false;
+      }
       _lifecycleState = TunnelLifecycleState.error;
       _errorBanner = '$e'.replaceFirst('Exception: ', '');
       _pushAppLog('error', '启动失败: $_errorBanner');
@@ -387,10 +417,19 @@ class AppController extends ChangeNotifier {
         } catch (_) {}
       }
 
-      final engine = await _resolveEngine();
+      if (_tunHelperActive) {
+        try {
+          await _macosTunHelper.stop(await _storage.getRuntimeWorkDir());
+        } catch (e) {
+          _pushAppLog('warn', '停止 TUN 助手时需要管理员授权: $e');
+        }
+        _tunHelperActive = false;
+      }
+      final engine = await _currentEngine();
       await engine.stop();
       await _pullEngineLogs(engine);
       _engineStatus = await engine.getStatus();
+      _activeEngine = null;
     } catch (e) {
       _pushAppLog('warn', '停止核心时出现提示: $e');
     } finally {
@@ -410,7 +449,7 @@ class AppController extends ChangeNotifier {
     if (profile == null) return;
 
     try {
-      final engine = await _resolveEngine();
+      final engine = await _currentEngine();
       final workDir = await _storage.getRuntimeWorkDir();
       final configJson = ConfigSynthesizer.synthesize(
         profile: profile,
@@ -418,8 +457,28 @@ class AppController extends ChangeNotifier {
       );
 
       await _clashApi?.closeStreams();
-      await engine.reload(configJson, workDir: workDir);
-      await _pullEngineLogs(engine);
+      _telemetryTimer?.cancel();
+      _telemetryTimer = null;
+
+      if (_tunHelperActive) {
+        // The privileged process owns the ports; restart it to apply config.
+        await _macosTunHelper.stop(workDir);
+        _tunHelperActive = false;
+        await _macosTunHelper.start(workDir: workDir, configJson: configJson);
+        _tunHelperActive = true;
+        _engineStatus = EngineRuntimeStatus(
+          running: true,
+          driverName: '特权 TUN 助手 (root)',
+          coreVersion: _engineStatus.coreVersion,
+          startedAt: DateTime.now(),
+        );
+        _startTelemetryPolling(null);
+      } else {
+        await engine.reload(configJson, workDir: workDir);
+        await _pullEngineLogs(engine);
+        _engineStatus = await engine.getStatus();
+        _startTelemetryPolling(engine);
+      }
 
       final api = ClashApiClient(
         address: _settings.clashApiAddress,
@@ -434,7 +493,6 @@ class AppController extends ChangeNotifier {
       await api.setRoutingMode(_settings.routingMode);
       await _refreshProxiesFromApi();
       await _bindRealtimeStreams(api);
-      _engineStatus = await engine.getStatus();
       _errorBanner = null;
       _pushAppLog('info', '核心配置已热重载生效');
       notifyListeners();
@@ -482,13 +540,14 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _startTelemetryPolling(SingBoxEngine engine) {
+  void _startTelemetryPolling(SingBoxEngine? engine) {
     _telemetryTimer?.cancel();
     _telemetryTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
       if (!isConnected) return;
-      await _pullEngineLogs(engine);
-      final status = await engine.getStatus();
-      _engineStatus = status;
+      if (engine != null && !_tunHelperActive) {
+        await _pullEngineLogs(engine);
+        _engineStatus = await engine.getStatus();
+      }
 
       final api = _clashApi;
       if (api != null) {
@@ -728,15 +787,22 @@ class AppController extends ChangeNotifier {
     await _storage.saveSettings(_settings);
 
     if (!isConnected) {
-      if (enabled && (Platform.isMacOS || Platform.isLinux)) {
-        _infoBanner = 'TUN 模式已启用；桌面端创建虚拟网卡 (utun) 在启动时可能需要管理员权限';
+      if (enabled && Platform.isMacOS) {
+        _infoBanner = 'TUN 已设置；启动隧道时会弹出 macOS 管理员授权窗口';
+      } else if (enabled && Platform.isLinux) {
+        _infoBanner = 'TUN 模式已启用；Linux 创建虚拟网卡需要 root 权限';
       }
       notifyListeners();
       return;
     }
 
+    if (Platform.isMacOS) {
+      await _toggleMacosTun(enabled: enabled, previous: previous);
+      return;
+    }
+
     try {
-      final engine = await _resolveEngine();
+      final engine = await _currentEngine();
       final workDir = await _storage.getRuntimeWorkDir();
       final configJson = ConfigSynthesizer.synthesize(
         profile: activeProfile!,
@@ -763,10 +829,138 @@ class AppController extends ChangeNotifier {
       await _storage.saveSettings(_settings);
       await reloadTunnelIfRunning();
       _errorBanner =
-          '开启 TUN 虚拟网卡需要系统管理员 (root) 权限或系统扩展授权，已自动保持 Mixed 代理在线 (${'$e'.replaceFirst('Exception: ', '')})';
+          '开启 TUN 虚拟网卡需要系统管理员 (root) 权限，已自动保持 Mixed 代理在线 (${'$e'.replaceFirst('Exception: ', '')})';
       _pushAppLog('warn', _errorBanner!);
       notifyListeners();
     }
+  }
+
+  /// macOS cannot open utun from an unprivileged GUI process. Hand the
+  /// TUN-enabled config to a root helper (after an osascript auth prompt) and
+  /// keep controlling it over the same Clash API.
+  Future<void> _toggleMacosTun({
+    required bool enabled,
+    required bool previous,
+  }) async {
+    final engine = await _currentEngine();
+    final workDir = await _storage.getRuntimeWorkDir();
+    final wasHelperActive = _tunHelperActive;
+
+    await _clashApi?.closeStreams();
+    _clashApi = null;
+    _telemetryTimer?.cancel();
+    _telemetryTimer = null;
+
+    try {
+      if (enabled) {
+        await engine.stop();
+        final configJson = ConfigSynthesizer.synthesize(
+          profile: activeProfile!,
+          settings: _settings,
+        );
+        _pushAppLog('info', '正在请求 macOS 管理员授权以创建 utun 虚拟网卡...');
+        await _macosTunHelper.start(workDir: workDir, configJson: configJson);
+        _tunHelperActive = true;
+        _engineStatus = EngineRuntimeStatus(
+          running: true,
+          driverName: '特权 TUN 助手 (root)',
+          coreVersion: _engineStatus.coreVersion,
+          startedAt: DateTime.now(),
+        );
+        _pushAppLog('info', '管理员授权成功，TUN 虚拟网卡已由特权进程挂载');
+      } else {
+        if (wasHelperActive) {
+          _pushAppLog('info', '正在请求管理员授权以停止 TUN 特权进程...');
+          await _macosTunHelper.stop(workDir);
+          _tunHelperActive = false;
+        }
+        final configJson = ConfigSynthesizer.synthesize(
+          profile: activeProfile!,
+          settings: _settings,
+        );
+        await engine.start(configJson, workDir: workDir);
+        _engineStatus = await engine.getStatus();
+        _pushAppLog('info', 'TUN 已卸载，已回到普通权限 Mixed 代理模式');
+      }
+
+      final api = ClashApiClient(
+        address: _settings.clashApiAddress,
+        secret: _settings.clashApiSecret,
+      );
+      _clashApi = api;
+      var ready = false;
+      for (var i = 0; i < 20; i++) {
+        if (await api.ping()) {
+          ready = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      if (ready) {
+        await api.setRoutingMode(_settings.routingMode);
+        await _refreshProxiesFromApi();
+        await _bindRealtimeStreams(api);
+      }
+      _startTelemetryPolling(enabled ? null : engine);
+      _infoBanner = enabled
+          ? 'TUN 虚拟网卡已挂载（管理员授权）'
+          : 'TUN 虚拟网卡已卸载';
+      _pushAppLog('info', _infoBanner!);
+    } catch (e) {
+      final message = '$e'.replaceFirst('Exception: ', '');
+      _settings = _settings.copyWith(tunEnabled: previous);
+      await _storage.saveSettings(_settings);
+
+      if (_tunHelperActive) {
+        // Enabling succeeded, but a later step failed: tear the helper down.
+        try {
+          await _macosTunHelper.stop(workDir);
+        } catch (_) {}
+        _tunHelperActive = false;
+      }
+
+      if (wasHelperActive && !enabled) {
+        // User declined the stop prompt; the helper is still the live core.
+        final api = ClashApiClient(
+          address: _settings.clashApiAddress,
+          secret: _settings.clashApiSecret,
+        );
+        _clashApi = api;
+        for (var i = 0; i < 12; i++) {
+          if (await api.ping()) break;
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+        await _bindRealtimeStreams(api);
+        _startTelemetryPolling(null);
+        _errorBanner = '已取消管理员授权，TUN 模式保持开启 ($message)';
+      } else {
+        try {
+          await engine.stop();
+          final restoreJson = ConfigSynthesizer.synthesize(
+            profile: activeProfile!,
+            settings: _settings,
+          );
+          await engine.start(restoreJson, workDir: workDir);
+          final api = ClashApiClient(
+            address: _settings.clashApiAddress,
+            secret: _settings.clashApiSecret,
+          );
+          _clashApi = api;
+          for (var i = 0; i < 12; i++) {
+            if (await api.ping()) break;
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+          await _bindRealtimeStreams(api);
+          _engineStatus = await engine.getStatus();
+          _startTelemetryPolling(engine);
+        } catch (restoreError) {
+          _pushAppLog('error', '恢复普通代理失败: $restoreError');
+        }
+        _errorBanner = 'TUN 切换失败，已保持 Mixed 代理在线 ($message)';
+      }
+      _pushAppLog('warn', _errorBanner!);
+    }
+    notifyListeners();
   }
 
   Future<void> toggleDarkMode() async {
@@ -1004,6 +1198,11 @@ class AppController extends ChangeNotifier {
   void dispose() {
     _telemetryTimer?.cancel();
     _clashApi?.closeStreams();
+    if (_tunHelperActive) {
+      _storage.getRuntimeWorkDir().then(
+        (dir) => _macosTunHelper.stop(dir).catchError((_) {}),
+      );
+    }
     super.dispose();
   }
 }

@@ -141,5 +141,37 @@ void main() {
         isTrue,
       );
     });
+
+    test('toggles tun inbound in raw JSON profiles', () {
+      final profile = ProfileEntry(
+        id: 'raw-1',
+        name: 'raw',
+        kind: ProfileKind.localConfig,
+        updatedAt: DateTime.now(),
+        rawSingBoxJson: jsonEncode({
+          'inbounds': [
+            {'type': 'mixed', 'tag': 'mixed-in', 'listen_port': 7890},
+          ],
+          'outbounds': [
+            {'type': 'direct', 'tag': 'direct'},
+          ],
+        }),
+      );
+
+      final enabled = jsonDecode(ConfigSynthesizer.synthesize(
+        profile: profile,
+        settings: const AppSettings(tunEnabled: true),
+      )) as Map<String, dynamic>;
+      final inbounds = enabled['inbounds'] as List;
+      expect(inbounds.any((i) => i['type'] == 'tun'), isTrue);
+      expect(inbounds.any((i) => i['type'] == 'mixed'), isTrue);
+
+      final disabled = jsonDecode(ConfigSynthesizer.synthesize(
+        profile: profile,
+        settings: const AppSettings(tunEnabled: false),
+      )) as Map<String, dynamic>;
+      final disabledInbounds = disabled['inbounds'] as List;
+      expect(disabledInbounds.any((i) => i['type'] == 'tun'), isFalse);
+    });
   });
 }

@@ -102,7 +102,7 @@ dart run tool/ffi_smoke.dart
 
 ## 已知限制
 
-- TUN 模式在 macOS 需要管理员权限；非 root 环境会自动回滚到普通代理模式。Android/iOS TUN 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
+- macOS 的 utun 虚拟网卡只能由特权进程创建。点击 TUN 开关时，Merdian 会通过 `osascript ... with administrator privileges` 弹出 macOS 管理员授权窗口，授权后由 `native/macos/merdian-tun-helper`（随 app 打包在 `Contents/Resources`）启动带 TUN 的 sing-box；GUI 保持普通权限，并继续通过 Clash API 控制核心。关闭 TUN 或停止隧道时会再次请求授权以结束特权进程；取消授权会自动回滚到普通 Mixed 代理。Linux 仍需要以 root 运行；Android/iOS 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
 - iOS `PacketTunnelProvider`、`Boxcore.xcframework` 与 App Group 已接入 `ios/Runner.xcodeproj`，`flutter build ios --debug --no-codesign` 可生成含 `PacketTunnel.appex` 的应用包；真机 VPN 授权与签名配置仍需在 Apple Developer 账号下最终验证。本机未安装 CocoaPods，项目未使用任何依赖 Pod 的插件。
 - Golden 截图测试使用 Flutter 测试字体，中文会显示为方块；真机/桌面应用使用系统字体，中文正常。
 - 测试环境中 `Directory.systemTemp.createTemp()` 在 `testWidgets` 内会挂起，Widget/Golden 测试改用固定 `/tmp/merdian-*` 目录。

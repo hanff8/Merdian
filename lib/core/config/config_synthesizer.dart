@@ -74,19 +74,7 @@ class ConfigSynthesizer {
         'listen': settings.allowLan ? '0.0.0.0' : '127.0.0.1',
         'listen_port': settings.mixedPort,
       },
-      if (settings.tunEnabled)
-        {
-          'type': 'tun',
-          'tag': 'tun-in',
-          'address': const [
-            '172.19.0.1/30',
-            'fdfe:dcba:9876::1/126',
-          ],
-          'mtu': settings.tunMtu,
-          'auto_route': true,
-          'strict_route': settings.tunStrictRoute,
-          'stack': settings.tunStack.value,
-        },
+      if (settings.tunEnabled) _tunInbound(settings),
     ];
 
     final dnsServers = <Map<String, dynamic>>[
@@ -224,7 +212,32 @@ class ConfigSynthesizer {
     experimental['clash_api'] = clashApi;
     root['experimental'] = experimental;
 
+    final inbounds = <Map<String, dynamic>>[
+      if (root['inbounds'] is List)
+        ...(root['inbounds'] as List).whereType<Map>().map(
+              (item) => Map<String, dynamic>.from(item),
+            ),
+    ];
+    inbounds.removeWhere((item) => item['type'] == 'tun');
+    if (settings.tunEnabled) inbounds.add(_tunInbound(settings));
+    root['inbounds'] = inbounds;
+
     return _prettyEncoder.convert(root);
+  }
+
+  static Map<String, dynamic> _tunInbound(AppSettings settings) {
+    return {
+      'type': 'tun',
+      'tag': 'tun-in',
+      'address': const [
+        '172.19.0.1/30',
+        'fdfe:dcba:9876::1/126',
+      ],
+      'mtu': settings.tunMtu,
+      'auto_route': true,
+      'strict_route': settings.tunStrictRoute,
+      'stack': settings.tunStack.value,
+    };
   }
 
   static Map<String, dynamic> _buildDnsServer({

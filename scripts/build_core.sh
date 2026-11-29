@@ -37,6 +37,14 @@ case "${TARGET}" in
       -o "${OUT_DIR}/libboxcore.dylib" \
       ./cmd/ffi
     echo "==> Built ${OUT_DIR}/libboxcore.dylib"
+    echo "==> Building privileged TUN helper for macOS..."
+    CGO_ENABLED=1 go build -mod=mod -trimpath \
+      -tags "${BUILD_TAGS}" \
+      -ldflags "${LDFLAGS}" \
+      -o "${OUT_DIR}/merdian-tun-helper" \
+      ./cmd/tunhelper
+    chmod 755 "${OUT_DIR}/merdian-tun-helper"
+    echo "==> Built ${OUT_DIR}/merdian-tun-helper"
     ;;
 
   linux)
