@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
+import '../models/proxy_node.dart';
 
 class ConfigSynthesizer {
   static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
@@ -22,7 +23,9 @@ class ConfigSynthesizer {
     required AppSettings settings,
   }) {
     final nodeOutbounds = profile.nodes
-        .map((n) => Map<String, dynamic>.from(n.outboundConfig))
+        .map((n) => ProxyNode.sanitizeOutbound(
+              Map<String, dynamic>.from(n.outboundConfig),
+            ))
         .where((m) => m.isNotEmpty && (m['tag'] as String?)?.isNotEmpty == true)
         .toList();
 
@@ -198,6 +201,17 @@ class ConfigSynthesizer {
       throw const FormatException('配置文件根节点必须是 JSON 对象');
     }
     final root = Map<String, dynamic>.from(decoded);
+
+    // Subscriptions imported as raw sing-box JSON can still carry Clash‑Meta
+    // style `tls` keys (e.g. `certificate_sha256`) that sing-box v1.14 rejects
+    // with `json: unknown field ...`. Sanitize every outbound's `tls` block so
+    // the raw-config path stays valid.
+    if (root['outbounds'] is List) {
+      root['outbounds'] = (root['outbounds'] as List)
+          .whereType<Map>()
+          .map((o) => ProxyNode.sanitizeOutbound(Map<String, dynamic>.from(o)))
+          .toList();
+    }
 
     final experimental = root['experimental'] is Map
         ? Map<String, dynamic>.from(root['experimental'] as Map)

@@ -173,5 +173,58 @@ void main() {
       final disabledInbounds = disabled['inbounds'] as List;
       expect(disabledInbounds.any((i) => i['type'] == 'tun'), isFalse);
     });
+
+    test('strips clash-only tls keys (certificate_sha256) from outbounds', () {
+      // Regression: a real Clash-Meta style subscription shipped
+      // `tls.certificate_sha256`, which sing-box v1.14 rejects with
+      // `json: unknown field "certificate_sha256"`.
+      final node = ProxyNode.fromSingBoxOutbound({
+        'type': 'tuic',
+        'tag': 'aries',
+        'server': 'hk.example.com',
+        'server_port': 52892,
+        'uuid': 'u',
+        'password': 'p',
+        'tls': {
+          'enabled': true,
+          'server_name': 'www.bing.com',
+          'alpn': ['h3'],
+          'certificate_sha256': ['hMhVtKCbug/1GMd4wFQNqHrLmHHdOubcXo94Qj5+3gU='],
+        },
+      });
+      final tls = node.outboundConfig['tls'] as Map<String, dynamic>;
+      expect(tls.containsKey('certificate_sha256'), isFalse);
+      expect(tls['server_name'], 'www.bing.com');
+      expect(tls['alpn'], ['h3']);
+
+      // Raw-JSON profile path must sanitize too.
+      final profile = ProfileEntry(
+        id: 'raw-tls',
+        name: 'raw-tls',
+        kind: ProfileKind.localConfig,
+        updatedAt: DateTime.now(),
+        rawSingBoxJson: jsonEncode({
+          'outbounds': [
+            {
+              'type': 'tuic',
+              'tag': 'aries',
+              'server': 'hk.example.com',
+              'server_port': 52892,
+              'tls': {
+                'enabled': true,
+                'certificate_sha256': ['abc='],
+              },
+            },
+          ],
+        }),
+      );
+      final config = jsonDecode(ConfigSynthesizer.synthesize(
+        profile: profile,
+        settings: const AppSettings(),
+      )) as Map<String, dynamic>;
+      final outbounds = (config['outbounds'] as List).cast<Map>();
+      final tuic = outbounds.firstWhere((o) => o['tag'] == 'aries');
+      expect((tuic['tls'] as Map).containsKey('certificate_sha256'), isFalse);
+    });
   });
 }

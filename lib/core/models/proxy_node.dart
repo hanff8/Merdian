@@ -106,6 +106,69 @@ class ProxyNode {
   static String transportString(Object? value) =>
       value is String ? value : '';
 
+  /// Normalizes a `tls` map so it is accepted by the bundled sing-box core.
+  ///
+  /// Subscriptions commonly ship a Clash‑Meta style `tls` block whose keys are
+  /// not part of sing-box's `OutboundTLSOptions` schema (e.g.
+  /// `certificate_sha256`), which makes sing-box reject the whole config with
+  /// `json: unknown field "certificate_sha256"`. We drop every key that is not
+  /// a recognised sing-box TLS field instead of failing the import.
+  static Map<String, dynamic>? sanitizeTls(Object? tls) {
+    if (tls is! Map) return null;
+    const allowed = <String>{
+      'enabled',
+      'engine',
+      'disable_sni',
+      'server_name',
+      'insecure',
+      'alpn',
+      'min_version',
+      'max_version',
+      'cipher_suites',
+      'curve_preferences',
+      'certificate',
+      'certificate_path',
+      'certificate_public_key_sha256',
+      'client_certificate',
+      'client_certificate_path',
+      'client_key',
+      'client_key_path',
+      'fragment',
+      'fragment_fallback_delay',
+      'record_fragment',
+      'spoof',
+      'spoof_method',
+      'kernel_tx',
+      'kernel_rx',
+      'handshake_timeout',
+      'ech',
+      'utls',
+      'reality',
+    };
+    final result = <String, dynamic>{};
+    for (final entry in tls.entries) {
+      final key = entry.key.toString();
+      if (allowed.contains(key)) {
+        result[key] = entry.value;
+      }
+    }
+    return result;
+  }
+
+  /// Returns a copy of [outbound] with its `tls` block sanitized.
+  static Map<String, dynamic> sanitizeOutbound(Map<String, dynamic> outbound) {
+    final result = Map<String, dynamic>.from(outbound);
+    if (result.containsKey('tls')) {
+      final clean = sanitizeTls(result['tls']);
+      if (clean == null) {
+        result.remove('tls');
+      } else {
+        result['tls'] = clean;
+      }
+    }
+    return result;
+  }
+
   factory ProxyNode.fromSingBoxOutbound(Map<String, dynamic> outbound) {
     final type = (outbound['type'] as String?) ?? 'unknown';
     final tag = (outbound['tag'] as String?) ?? type;
@@ -129,7 +192,7 @@ class ProxyNode {
       transport: transportType,
       tlsEnabled: tlsEnabled,
       realityEnabled: realityEnabled,
-      outboundConfig: Map<String, dynamic>.from(outbound),
+      outboundConfig: sanitizeOutbound(outbound),
     );
   }
 }
