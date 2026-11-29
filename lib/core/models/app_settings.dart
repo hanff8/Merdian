@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../config/dns_route_builder.dart';
+
 enum RoutingMode {
   rule('rule', '规则分流', '国内与局域网直连，海外流量走选中策略'),
   global('global', '全局代理', '所有出站流量统一经过全局节点转发'),
@@ -76,7 +78,15 @@ class AppSettings {
     this.customLibraryPath = '',
     this.logLevel = 'info',
     this.darkMode = false,
-  });
+    this.dnsEnabled = true,
+    this.dnsFinal = 'dns-remote',
+    this.dnsIndependentCache = true,
+    List<DnsRule>? dnsRules,
+    this.routeFinal = 'proxy',
+    this.routeAutoDetectInterface = true,
+    List<RouteRule>? routeRules,
+  })  : dnsRules = dnsRules ?? DnsRouteDefaults.defaultDnsRules,
+        routeRules = routeRules ?? DnsRouteDefaults.defaultRouteRules;
 
   final int mixedPort;
   final int clashApiPort;
@@ -98,6 +108,17 @@ class AppSettings {
   final String customLibraryPath;
   final String logLevel;
   final bool darkMode;
+
+  // DNS 设置
+  final bool dnsEnabled; // 默认 true
+  final String dnsFinal; // 默认 'dns-remote'
+  final bool dnsIndependentCache; // 默认 true
+  final List<DnsRule> dnsRules; // 默认内置 3 条
+
+  // 路由设置
+  final String routeFinal; // 默认 'proxy'
+  final bool routeAutoDetectInterface; // 默认 true
+  final List<RouteRule> routeRules; // 默认内置规则
 
   bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
 
@@ -124,6 +145,13 @@ class AppSettings {
     String? customLibraryPath,
     String? logLevel,
     bool? darkMode,
+    bool? dnsEnabled,
+    String? dnsFinal,
+    bool? dnsIndependentCache,
+    List<DnsRule>? dnsRules,
+    String? routeFinal,
+    bool? routeAutoDetectInterface,
+    List<RouteRule>? routeRules,
   }) {
     return AppSettings(
       mixedPort: mixedPort ?? this.mixedPort,
@@ -146,6 +174,14 @@ class AppSettings {
       customLibraryPath: customLibraryPath ?? this.customLibraryPath,
       logLevel: logLevel ?? this.logLevel,
       darkMode: darkMode ?? this.darkMode,
+      dnsEnabled: dnsEnabled ?? this.dnsEnabled,
+      dnsFinal: dnsFinal ?? this.dnsFinal,
+      dnsIndependentCache: dnsIndependentCache ?? this.dnsIndependentCache,
+      dnsRules: dnsRules ?? this.dnsRules,
+      routeFinal: routeFinal ?? this.routeFinal,
+      routeAutoDetectInterface:
+          routeAutoDetectInterface ?? this.routeAutoDetectInterface,
+      routeRules: routeRules ?? this.routeRules,
     );
   }
 
@@ -171,6 +207,13 @@ class AppSettings {
       'customLibraryPath': customLibraryPath,
       'logLevel': logLevel,
       'darkMode': darkMode,
+      'dnsEnabled': dnsEnabled,
+      'dnsFinal': dnsFinal,
+      'dnsIndependentCache': dnsIndependentCache,
+      'dnsRules': dnsRules.map((r) => r.toJson()).toList(),
+      'routeFinal': routeFinal,
+      'routeAutoDetectInterface': routeAutoDetectInterface,
+      'routeRules': routeRules.map((r) => r.toJson()).toList(),
     };
   }
 
@@ -200,6 +243,40 @@ class AppSettings {
       customLibraryPath: (json['customLibraryPath'] as String?) ?? '',
       logLevel: (json['logLevel'] as String?) ?? 'info',
       darkMode: (json['darkMode'] as bool?) ?? false,
+      dnsEnabled: (json['dnsEnabled'] as bool?) ?? true,
+      dnsFinal: (json['dnsFinal'] as String?) ?? 'dns-remote',
+      dnsIndependentCache: (json['dnsIndependentCache'] as bool?) ?? true,
+      dnsRules: _parseDnsRules(json['dnsRules']),
+      routeFinal: (json['routeFinal'] as String?) ?? 'proxy',
+      routeAutoDetectInterface:
+          (json['routeAutoDetectInterface'] as bool?) ?? true,
+      routeRules: _parseRouteRules(json['routeRules']),
     );
+  }
+
+  /// Parses the persisted `dnsRules` list; falls back to defaults when the key
+  /// is missing (old settings.json) or unparseable.
+  static List<DnsRule> _parseDnsRules(Object? raw) {
+    if (raw is List) {
+      final parsed = raw
+          .whereType<Map>()
+          .map((item) => DnsRule.fromJson(Map<String, dynamic>.from(item)))
+          .toList();
+      return parsed;
+    }
+    return DnsRouteDefaults.dnsRules();
+  }
+
+  /// Parses the persisted `routeRules` list; falls back to defaults when the
+  /// key is missing (old settings.json) or unparseable.
+  static List<RouteRule> _parseRouteRules(Object? raw) {
+    if (raw is List) {
+      final parsed = raw
+          .whereType<Map>()
+          .map((item) => RouteRule.fromJson(Map<String, dynamic>.from(item)))
+          .toList();
+      return parsed;
+    }
+    return DnsRouteDefaults.routeRules();
   }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
 import '../models/proxy_node.dart';
+import 'dns_route_builder.dart';
 
 class ConfigSynthesizer {
   static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
@@ -98,6 +99,9 @@ class ConfigSynthesizer {
       },
     ];
 
+    // DNS rules are driven by the structured `settings.dnsRules`. We prepend a
+    // clash_mode based base rule so that the Clash switch (rule/global/direct)
+    // still steers DNS before the user-ordered rules apply.
     final dnsRules = <Map<String, dynamic>>[
       {
         'clash_mode': 'direct',
@@ -108,25 +112,17 @@ class ConfigSynthesizer {
           'clash_mode': 'global',
           'server': 'dns-remote',
         },
-      if (settings.bypassLanAndChina)
-        {
-          'domain_suffix': const [
-            '.cn',
-            '.中国',
-            '.local',
-            '.lan',
-            'baidu.com',
-            'qq.com',
-            'taobao.com',
-            'jd.com',
-            'bilibili.com',
-            '163.com',
-            'aliyun.com',
-          ],
-          'server': 'dns-direct',
-        },
+      ...buildDnsRules(settings.dnsRules),
     ];
 
+    // Route rules. Order matters — most-specific first, catch-all last:
+    //   sniff → hijack-dns → ip_is_private→direct → clash_mode direct→direct
+    //   → clash_mode global→proxy → user route rules → final.
+    //
+    // The user route rules (default: private-direct, CN-domain-direct) provide
+    // the real rule-based split so that in `rule` mode only overseas traffic
+    // falls through to `route.final` (proxy) — previously every unmatched flow
+    // hit proxy, which made "rule mode" behave like a global proxy.
     final routeRules = <Map<String, dynamic>>[
       {
         'action': 'sniff',
@@ -147,43 +143,36 @@ class ConfigSynthesizer {
         'clash_mode': 'global',
         'outbound': 'proxy',
       },
-      if (settings.bypassLanAndChina)
-        {
-          'domain_suffix': const [
-            '.cn',
-            '.中国',
-            '.local',
-            '.lan',
-            'baidu.com',
-            'qq.com',
-            'taobao.com',
-            'jd.com',
-            'bilibili.com',
-            '163.com',
-            'aliyun.com',
-            'wechat.com',
-          ],
-          'outbound': 'direct',
-        },
+      ...buildRouteRules(settings.routeRules),
     ];
+
+    final dnsFinal = hasNodes ? settings.dnsFinal : 'dns-direct';
+    final routeFinal = settings.routingMode == RoutingMode.direct
+        ? 'direct'
+        : settings.routeFinal;
 
     return {
       'log': {
         'level': settings.logLevel,
         'timestamp': true,
       },
-      'dns': {
-        'servers': dnsServers,
-        'rules': dnsRules,
-        'final': hasNodes ? 'dns-remote' : 'dns-direct',
-      },
+      // dnsEnabled=false: 省略整个 dns 块（sing-box 会退回系统/直连解析，
+      // 避免因缺少自定义 DNS 服务器导致解析失败）。这是二选一的退化策略，
+      // 选择了「省略 dns 块」而非「仅保留 local」，语义更贴近“关闭 DNS 接管”。
+      if (settings.dnsEnabled)
+        'dns': {
+          'servers': dnsServers,
+          'rules': dnsRules,
+          'final': dnsFinal,
+          if (settings.dnsIndependentCache) 'independent_cache': true,
+        },
       'inbounds': inbounds,
       'outbounds': outbounds,
       'route': {
-        'auto_detect_interface': true,
+        'auto_detect_interface': settings.routeAutoDetectInterface,
         'default_domain_resolver': 'dns-direct',
         'rules': routeRules,
-        'final': settings.routingMode == RoutingMode.direct ? 'direct' : 'proxy',
+        'final': routeFinal,
       },
       'experimental': {
         'clash_api': {
