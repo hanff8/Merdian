@@ -102,7 +102,11 @@ dart run tool/ffi_smoke.dart
 
 ## 已知限制
 
-- macOS 的 utun 虚拟网卡只能由特权进程创建。点击 TUN 开关时，Merdian 会通过 `osascript ... with administrator privileges` 弹出 macOS 管理员授权窗口，授权后由 `native/macos/merdian-tun-helper`（随 app 打包在 `Contents/Resources`）启动带 TUN 的 sing-box；GUI 保持普通权限，并继续通过 Clash API 控制核心。关闭 TUN 或停止隧道时会再次请求授权以结束特权进程；取消授权会自动回滚到普通 Mixed 代理。Linux 仍需要以 root 运行；Android/iOS 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
+- macOS 的 utun 虚拟网卡要求进程具备 **真实 euid 0**。注意：`do shell script ... with administrator privileges` 只会"认证"用户，命令仍以登录用户（uid 501）身份运行，无法创建 utun（会报 `Connect: operation not permitted`）。Merdian 因此采用与 FlClash 相同的 **setuid-root 助手**方案：
+  - 首次开启 TUN 时，把随包打包的 `native/macos/merdian-tun-helper` 复制到 `~/Library/Application Support/dev.merdian.singbox/bin/`，并通过一次管理员授权执行 `chown root:wheel && chmod 4755`，使其成为 setuid-root 可执行文件（仅首次或升级时才弹窗）。
+  - 之后以普通用户身份直接启动该 setuid 助手：进程真实 uid 仍是 501、有效 uid 变为 0，因此能创建 utun；GUI 保持普通权限，并通过 Clash API 控制核心。
+  - 因为助手真实 uid 仍为 501，停止时可直接 `kill`，无需再次授权。取消授权会自动回滚到普通 Mixed 代理。
+  - Linux 仍需要以 root 运行；Android/iOS 通过系统 VPN 能力实现，需要在原生侧完成用户授权。
 - iOS `PacketTunnelProvider`、`Boxcore.xcframework` 与 App Group 已接入 `ios/Runner.xcodeproj`，`flutter build ios --debug --no-codesign` 可生成含 `PacketTunnel.appex` 的应用包；真机 VPN 授权与签名配置仍需在 Apple Developer 账号下最终验证。本机未安装 CocoaPods，项目未使用任何依赖 Pod 的插件。
 - Golden 截图测试使用 Flutter 测试字体，中文会显示为方块；真机/桌面应用使用系统字体，中文正常。
 - 测试环境中 `Directory.systemTemp.createTemp()` 在 `testWidgets` 内会挂起，Widget/Golden 测试改用固定 `/tmp/merdian-*` 目录。

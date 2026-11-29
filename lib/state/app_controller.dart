@@ -35,6 +35,19 @@ class AppController extends ChangeNotifier {
   final SubscriptionFetcher _fetcher;
   final MacosTunHelper _macosTunHelper = MacosTunHelper();
 
+  /// Installs/upgrades the setuid-root TUN helper on demand and points it at
+  /// the current app-support directory. Prompts for admin only on (re)install.
+  Future<void> _ensureTunHelperInstalled() async {
+    if (!Platform.isMacOS) return;
+    final baseDir = await _storage.getBaseDir();
+    final prompted = await _macosTunHelper.ensureInstalled(baseDir);
+    _macosTunHelper.installedHelper =
+        _macosTunHelper.installedHelperPath(baseDir);
+    if (prompted) {
+      _pushAppLog('info', '已安装 setuid TUN 助手（需要管理员授权，仅首次或升级时）');
+    }
+  }
+
   SingBoxEngine? _activeEngine;
   bool _tunHelperActive = false;
   bool get isTunHelperActive => _tunHelperActive;
@@ -324,7 +337,8 @@ class AppController extends ChangeNotifier {
 
       final useMacosHelper = Platform.isMacOS && _settings.tunEnabled;
       if (useMacosHelper) {
-        _pushAppLog('info', '正在请求 macOS 管理员授权以创建 utun 虚拟网卡...');
+        await _ensureTunHelperInstalled();
+        _pushAppLog('info', '正在以特权（setuid root）方式启动 TUN 内核...');
         await _macosTunHelper.start(workDir: workDir, configJson: configJson);
         _tunHelperActive = true;
         _engineStatus = EngineRuntimeStatus(
@@ -462,6 +476,7 @@ class AppController extends ChangeNotifier {
 
       if (_tunHelperActive) {
         // The privileged process owns the ports; restart it to apply config.
+        await _ensureTunHelperInstalled();
         await _macosTunHelper.stop(workDir);
         _tunHelperActive = false;
         await _macosTunHelper.start(workDir: workDir, configJson: configJson);
@@ -858,7 +873,8 @@ class AppController extends ChangeNotifier {
           profile: activeProfile!,
           settings: _settings,
         );
-        _pushAppLog('info', '正在请求 macOS 管理员授权以创建 utun 虚拟网卡...');
+        await _ensureTunHelperInstalled();
+        _pushAppLog('info', '正在以特权（setuid root）方式启动 TUN 内核...');
         await _macosTunHelper.start(workDir: workDir, configJson: configJson);
         _tunHelperActive = true;
         _engineStatus = EngineRuntimeStatus(
@@ -867,10 +883,10 @@ class AppController extends ChangeNotifier {
           coreVersion: _engineStatus.coreVersion,
           startedAt: DateTime.now(),
         );
-        _pushAppLog('info', '管理员授权成功，TUN 虚拟网卡已由特权进程挂载');
+        _pushAppLog('info', 'TUN 虚拟网卡已由特权进程挂载');
       } else {
         if (wasHelperActive) {
-          _pushAppLog('info', '正在请求管理员授权以停止 TUN 特权进程...');
+          _pushAppLog('info', '正在停止 TUN 特权进程...');
           await _macosTunHelper.stop(workDir);
           _tunHelperActive = false;
         }

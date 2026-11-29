@@ -1,12 +1,25 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Runs the TUN-capable sing-box core in a short-lived root process on macOS.
+/// Runs the TUN-capable sing-box core in a setuid-root helper process on macOS.
 ///
-/// macOS only lets a process open a utun interface when that process is
-/// privileged. The GUI deliberately stays unprivileged, so enabling TUN asked
-/// the user for administrator rights through `osascript` and hands the config
-/// to `merdian-tun-helper`. Control still flows over the ordinary Clash API.
+/// macOS only lets a process open a `utun` interface when that process has an
+/// effective uid of 0. A plain `do shell script ... with administrator
+/// privileges` *authenticates* the user but the command still runs as the
+/// logged-in user (uid 501), so it cannot create utun — this is the exact bug
+/// that made the previous "launch helper via osascript" approach fail with
+/// `Connect: operation not permitted`.
+///
+/// The approach that actually works (and is what FlClash does with its
+/// setuid-root Core binary) is:
+///
+///   1. On first TUN enable, install the bundled `merdian-tun-helper` into a
+///      per-user directory and make it **setuid root** (`chown root:wheel`,
+///      `chmod 4755`) through one administrator-authorised shell command.
+///   2. Launch that setuid binary as the normal user. Its real uid stays 501
+///      but its effective uid becomes 0, which is what utun creation needs.
+///      Because the real uid is still 501, the GUI can `kill` it normally and
+///      receive another admin prompt only when reinstalling.
 class MacosTunHelper {
   MacosTunHelper({String? helperPath}) : _helperOverride = helperPath;
 
@@ -24,7 +37,8 @@ class MacosTunHelper {
     return index <= 0 ? '/' : path.substring(0, index);
   }
 
-  Future<String> resolveHelperPath() async {
+  /// The shipped (non-setuid) helper inside the app bundle.
+  Future<String> resolveBundledHelperPath() async {
     final override = _helperOverride;
     if (override != null && override.isNotEmpty) return override;
 
@@ -33,7 +47,6 @@ class MacosTunHelper {
       _join(_join(_parent(_parent(executable)), 'Resources'), helperFileName),
       _join(_parent(executable), helperFileName),
       _join(_join(Directory.current.path, 'native/macos'), helperFileName),
-      '/usr/local/bin/$helperFileName',
     ];
     for (final candidate in candidates) {
       if (await File(candidate).exists()) return candidate;
@@ -43,19 +56,80 @@ class MacosTunHelper {
     );
   }
 
+  /// Per-user directory that holds the setuid copy of the helper.
+  String installedHelperPath(String appSupportDir) =>
+      _join(_join(appSupportDir, 'bin'), helperFileName);
+
   String configPathFor(String workDir) => _join(workDir, 'tun-config.json');
   String logPathFor(String workDir) => _join(workDir, 'tun-helper.log');
   String pidPathFor(String workDir) => _join(workDir, 'tun-helper.pid');
 
-  /// Writes the TUN config and starts the privileged helper.
+  /// Makes sure the setuid copy of the helper is installed and up to date.
   ///
-  /// The macOS authentication dialog appears here because `osascript` is
-  /// asked to run the shell command "with administrator privileges".
+  /// Returns `true` if an administrator prompt was needed (first install or
+  /// upgrade), `false` if the existing installed helper was already valid.
+  Future<bool> ensureInstalled(String appSupportDir) async {
+    final bundled = await resolveBundledHelperPath();
+    final target = installedHelperPath(appSupportDir);
+    await Directory(_parent(target)).create(recursive: true);
+
+    if (await _isInstalledValid(target, bundled)) {
+      return false;
+    }
+
+    // Copy as the current user (owned by 501), then elevate ownership+mode.
+    final tmpTarget = '$target.new';
+    await File(bundled).copy(tmpTarget);
+    await Process.run('chmod', ['755', tmpTarget]);
+
+    // Single one-line shell command — multi-line scripts through `do shell
+    // script` behaved unreliably on this host, a one-liner does not.
+    final command =
+        '/bin/mv -f ${_quote(tmpTarget)} ${_quote(target)} && '
+        '/usr/sbin/chown root:wheel ${_quote(target)} && '
+        '/bin/chmod 4755 ${_quote(target)}';
+    final result = await _runWithAdmin(command);
+    if (result.exitCode != 0) {
+      throw Exception(_describeFailure(result.stderr));
+    }
+
+    if (!await _isInstalledValid(target, bundled)) {
+      throw Exception('TUN 助手授权后仍未获得 setuid 权限，请重试');
+    }
+    return true;
+  }
+
+  Future<bool> _isInstalledValid(String target, String bundled) async {
+    final stat = await Process.run('stat', ['-f', '%u:%g:%p', target]);
+    if (stat.exitCode != 0) return false;
+    // uid 0 (root), group 0 (wheel), setuid bit present.
+    final fields = '${stat.stdout}'.trim().split(':');
+    if (fields.length < 3) return false;
+    final uid = fields[0];
+    final gid = fields[1];
+    final modeOctal = int.tryParse(fields[2]) ?? 0;
+    // macOS stat reports the full mode including file-type bits (e.g.
+    // 104755). The low 12 bits carry the permission + setuid/setgid bits.
+    final perms = modeOctal & 0xFFF;
+    final hasSetuid = (perms & 0x800) != 0;
+    if (uid != '0' || gid != '0' || !hasSetuid) return false;
+
+    // Refresh when the bundled binary is newer than the installed copy.
+    final installedMtime = await File(target).lastModified();
+    final bundledMtime = await File(bundled).lastModified();
+    return !bundledMtime.isAfter(installedMtime);
+  }
+
+  /// Writes the TUN config and starts the setuid helper as the current user.
+  ///
+  /// The helper's effective uid is 0 so utun creation succeeds; no second
+  /// admin prompt appears here because it is already setuid.
   Future<String> start({
     required String workDir,
     required String configJson,
   }) async {
-    final helper = await resolveHelperPath();
+    final helper = await resolveBundledHelperPath();
+    final installed = _installedForStart;
     await Directory(workDir).create(recursive: true);
 
     final configPath = configPathFor(workDir);
@@ -63,42 +137,66 @@ class MacosTunHelper {
     final pidPath = pidPathFor(workDir);
     await File(configPath).writeAsString(configJson);
 
-    final shellCommand = [
-      'umask 022',
-      'nohup ${_quote(helper)} -config ${_quote(configPath)} '
-          '-workdir ${_quote(workDir)} > ${_quote(logPath)} 2>&1 < /dev/null &',
-      'echo \$! > ${_quote(pidPath)}',
-    ].join('; ');
+    final sink = File(logPath).openWrite();
+    final process = await Process.start(
+      installed ?? helper,
+      ['-config', configPath, '-workdir', workDir],
+      workingDirectory: workDir,
+      environment: {'HOME': Platform.environment['HOME'] ?? workDir},
+    );
+    await File(pidPath).writeAsString('${process.pid}');
+    // Stream child output into the log file without blocking.
+    process.stdout.listen(sink.add);
+    process.stderr.listen(sink.add);
+    _active = process;
+    _logSink = sink;
 
-    final result = await _runWithAdmin(shellCommand);
-    if (result.exitCode != 0) {
-      throw Exception(_describeFailure(result.stderr));
+    // Give the core a moment to fail fast if utun cannot be created.
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    final exitCode = await process.exitCode.timeout(
+      const Duration(milliseconds: 1),
+      onTimeout: () => -1000,
+    );
+    if (exitCode != -1000 && exitCode != 0) {
+      final tail = await readLogTail(workDir, lines: 20);
+      throw Exception(tail.isEmpty ? 'TUN 内核启动即退出（code=$exitCode）' : tail);
     }
-
-    for (var attempt = 0; attempt < 30; attempt++) {
-      final pidFile = File(pidPath);
-      if (await pidFile.exists()) {
-        final pid = int.tryParse((await pidFile.readAsString()).trim());
-        if (pid != null && pid > 0) return logPath;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    throw Exception('管理员已授权，但 TUN 助手未写出进程号，请查看 $logPath');
+    return logPath;
   }
 
-  /// Stops the privileged helper. Requires another administrator approval.
+  Process? _active;
+  IOSink? _logSink;
+  String? _installedForStart;
+
+  /// Remembers the installed helper path so [start] can use it directly.
+  set installedHelper(String path) => _installedForStart = path;
+
+  /// Stops the running helper. The process's real uid is still 501, so a
+  /// plain `kill` is permitted without another admin prompt.
   Future<void> stop(String workDir) async {
     final pidPath = pidPathFor(workDir);
-    // Keep $PID for the shell to expand; only the path is quoted by Dart.
-    final script = 'if [ -f ${_quote(pidPath)} ]; then '
-        'PID=\$(cat ${_quote(pidPath)}); '
-        'kill "\$PID" 2>/dev/null || true; '
-        'rm -f ${_quote(pidPath)}; '
-        'fi';
-    final result = await _runWithAdmin(script);
-    if (result.exitCode != 0) {
-      throw Exception(_describeFailure(result.stderr));
+    final pidFile = File(pidPath);
+    if (await pidFile.exists()) {
+      final pid = int.tryParse((await pidFile.readAsString()).trim());
+      if (pid != null && pid > 0) {
+        await Process.run('kill', ['-TERM', '$pid']);
+        for (var i = 0; i < 20; i++) {
+          final alive = await Process.run('kill', ['-0', '$pid']);
+          if (alive.exitCode != 0) break;
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        await Process.run('kill', ['-KILL', '$pid']);
+      }
+      await pidFile.delete().catchError((_) => pidFile);
     }
+    await _active?.exitCode.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => -1,
+    );
+    _active = null;
+    await _logSink?.flush();
+    await _logSink?.close();
+    _logSink = null;
   }
 
   Future<bool> isRunning(String workDir) async {
