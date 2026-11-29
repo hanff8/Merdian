@@ -3,7 +3,9 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
+import '../config/subscribe_template.dart';
 import '../models/app_settings.dart';
+import '../models/deploy_settings.dart';
 import '../models/profile_entry.dart';
 import '../parser/share_uri_parser.dart';
 
@@ -168,5 +170,77 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     await saveProfiles([starterEntry]);
     await saveActiveProfileId(starterEntry.id);
     return [starterEntry];
+  }
+
+  /// 读取模板列表；首次使用时写入内置模板作为初始内容。
+  Future<List<SubscribeTemplate>> loadTemplates() async {
+    final base = await getBaseDir();
+    final file = File('$base/templates.json');
+    if (!file.existsSync()) {
+      final builtIns = SubscribeTemplateCatalog.builtIns;
+      await saveTemplates(builtIns);
+      return builtIns;
+    }
+    try {
+      final raw = await file.readAsString();
+      final list = jsonDecode(raw) as List<dynamic>;
+      final templates = list
+          .whereType<Map>()
+          .map((item) => SubscribeTemplate.fromJson(Map<String, dynamic>.from(item)))
+          .toList();
+      if (templates.isEmpty) {
+        final builtIns = SubscribeTemplateCatalog.builtIns;
+        await saveTemplates(builtIns);
+        return builtIns;
+      }
+      return templates;
+    } catch (_) {
+      final builtIns = SubscribeTemplateCatalog.builtIns;
+      await saveTemplates(builtIns);
+      return builtIns;
+    }
+  }
+
+  /// 原子写入模板列表，保留内置/自定义标记。
+  Future<void> saveTemplates(List<SubscribeTemplate> templates) async {
+    final base = await getBaseDir();
+    final file = File('$base/templates.json');
+    final tmp = File('$base/templates.json.tmp');
+    final encoded = const JsonEncoder.withIndent('  ').convert(
+      templates.map((template) => template.toJson()).toList(),
+    );
+    await tmp.writeAsString(encoded);
+    await tmp.rename(file.path);
+  }
+
+  /// 读取 OpenWrt 部署设置；文件不存在或解析失败时返回默认网关地址。
+  Future<OpenWrtDeploySettings> loadDeploySettings() async {
+    final base = await getBaseDir();
+    final file = File('$base/deploy_settings.json');
+    if (!file.existsSync()) {
+      return OpenWrtDeploySettings.fromJson(
+        const <String, dynamic>{'host': '192.168.31.1'},
+      );
+    }
+    try {
+      final raw = await file.readAsString();
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      return OpenWrtDeploySettings.fromJson(map);
+    } catch (_) {
+      return OpenWrtDeploySettings.fromJson(
+        const <String, dynamic>{'host': '192.168.31.1'},
+      );
+    }
+  }
+
+  /// 原子写入 OpenWrt 部署设置（密码按调用方要求明文保存在本机）。
+  Future<void> saveDeploySettings(OpenWrtDeploySettings settings) async {
+    final base = await getBaseDir();
+    final file = File('$base/deploy_settings.json');
+    final tmp = File('$base/deploy_settings.json.tmp');
+    await tmp.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(settings.toJson()),
+    );
+    await tmp.rename(file.path);
   }
 }

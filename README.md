@@ -100,6 +100,16 @@ dart run tool/ffi_smoke.dart
 
 产物会作为 workflow artifacts 上传；推送 `v*` 标签时 release job 会把 APK/DMG/MSI/EXE 附加到对应 GitHub Release。
 
+## 订阅模板与 OpenWrt 一键部署（sing-box-subscribe / Sub-Store）
+
+Merdian 已整合 sing-box-subscribe 的「配置模板 → config.json」能力与 Sub-Store 的多订阅分组思路：
+
+- **模板生成**：在「模板与部署」页选择内置或导入自定义模板，按 `{all}` / `{订阅标签}` 占位符展开当前配置节点；支持 `filter.include / exlude / for` 节点过滤、`auto_set_outbounds_dns` 自动 DNS 规则适配与 clash_api 参数注入。内置模板已按 sing-box v1.14 校正；导入旧版模板时会归一化 `dns.servers[].address → server` 等字段并在警告区提示。
+- **一键部署**：通过 SSH 把生成的 `singbox.json` 推送到局域网 OpenWrt（默认 `root@192.168.31.1:/etc/sing-box/config.json`），支持连接测试、备份旧配置、远端 JSON 校验、启动 / 停止 / 重启 / 状态查询。密码仅保存在本机 `deploy_settings.json`，不写入日志。
+- **平台适配**：macOS / Linux 优先使用 `sshpass`；Windows 使用 OpenSSH 的 `SSH_ASKPASS` 临时脚本（密码只经环境变量传递，不落盘）；两者缺失时回退到密钥认证并给出明确提示。
+
+> 本机外部网络访问（Google 等服务）需经 FlClash；OpenWrt 部署走局域网直连，不受代理影响。
+
 ## 已知限制
 
 - macOS 的 utun 虚拟网卡要求进程具备 **真实 euid 0**。注意：`do shell script ... with administrator privileges` 只会"认证"用户，命令仍以登录用户（uid 501）身份运行，无法创建 utun（会报 `Connect: operation not permitted`）。Merdian 因此采用与 FlClash 相同的 **setuid-root 助手**方案：
