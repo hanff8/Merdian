@@ -114,6 +114,25 @@ ensure_go_path() {
 }
 ensure_go_path
 
+ensure_mingw_path() {
+  if command -v gcc >/dev/null 2>&1; then return 0; fi
+  local candidates=(
+    "${HOME}/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.UCRT_"*/mingw64/bin
+    "${HOME}/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.MCF.UCRT_"*/mingw64/bin
+    "/c/Program Files/mingw64/bin"
+    "/c/mingw64/bin"
+  )
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [[ -n "${candidate}" && -x "${candidate}/gcc" ]]; then
+      export PATH="${candidate}:${PATH}"
+      return 0
+    fi
+  done
+  return 0
+}
+ensure_mingw_path
+
 mkdir -p "${DIST_DIR}" "${STAGE_DIR}"
 rm -rf "${STAGE_DIR:?}/"*
 mkdir -p "${STAGE_DIR}"
@@ -208,7 +227,8 @@ if [[ "${SKIP_INSTALLERS}" == "0" ]]; then
   if [[ -z "${ISCC_BIN}" ]]; then
     for candidate in \
       "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" \
-      "/c/Program Files/Inno Setup 6/ISCC.exe"; do
+      "/c/Program Files/Inno Setup 6/ISCC.exe" \
+      "${HOME}/AppData/Local/Programs/Inno Setup 6/ISCC.exe"; do
       if [[ -f "${candidate}" ]]; then ISCC_BIN="${candidate}"; break; fi
     done
   fi
