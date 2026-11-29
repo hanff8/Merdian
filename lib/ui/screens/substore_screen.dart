@@ -194,6 +194,24 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
     }
   }
 
+  Future<void> _openSettings() async {
+    final s = widget.controller.settings;
+    final result = await showDialog<_SubStoreSettingsResult>(
+      context: context,
+      builder: (_) => _SubStoreSettingsDialog(
+        nodeBinary: s.substoreNodeBinary,
+        port: s.substorePort,
+        dataDir: s.substoreDataDir,
+      ),
+    );
+    if (result == null) return;
+    await _run(() => widget.controller.updateSubstoreSettings(
+          nodeBinary: result.nodeBinary,
+          port: result.port,
+          dataDir: result.dataDir,
+        ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
@@ -303,6 +321,12 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
             label: '在浏览器打开',
             icon: Icons.open_in_new_rounded,
             onPressed: running ? _openInBrowser : null,
+          ),
+          const SizedBox(width: 8),
+          _ToolButton(
+            label: '设置',
+            icon: Icons.settings_outlined,
+            onPressed: _openSettings,
           ),
         ],
       ),
@@ -502,7 +526,7 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
                 const SizedBox(height: 8),
                 Text(
                   unavailable
-                      ? '未找到 Node 运行时或 Sub-Store 入口脚本。请随包携带 substore/node.exe 与 substore.js，或在设置中指定路径。'
+                      ? '未找到 Node 运行时。点击右上角「设置」指定 Node 可执行文件路径，或随包携带 substore/node.exe 与 substore.js。'
                       : '服务当前处于停止状态。点击下方按钮启动内嵌的 Sub-Store 服务，即可在此面板管理订阅。',
                   textAlign: TextAlign.center,
                   style: TextStyle(
@@ -812,5 +836,143 @@ class _ToolButton extends StatelessWidget {
             label: Text(label),
             style: style,
           );
+  }
+}
+
+/// 设置对话框返回的结果。
+class _SubStoreSettingsResult {
+  const _SubStoreSettingsResult({
+    required this.nodeBinary,
+    required this.port,
+    required this.dataDir,
+  });
+
+  final String nodeBinary;
+  final int port;
+  final String dataDir;
+}
+
+/// Sub-Store 设置对话框：指定 Node 运行时路径、服务端口与数据目录。
+class _SubStoreSettingsDialog extends StatefulWidget {
+  const _SubStoreSettingsDialog({
+    required this.nodeBinary,
+    required this.port,
+    required this.dataDir,
+  });
+
+  final String nodeBinary;
+  final int port;
+  final String dataDir;
+
+  @override
+  State<_SubStoreSettingsDialog> createState() =>
+      _SubStoreSettingsDialogState();
+}
+
+class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
+  late final TextEditingController _nodeCtrl =
+      TextEditingController(text: widget.nodeBinary);
+  late final TextEditingController _portCtrl =
+      TextEditingController(text: widget.port.toString());
+  late final TextEditingController _dataCtrl =
+      TextEditingController(text: widget.dataDir);
+  String? _error;
+
+  @override
+  void dispose() {
+    _nodeCtrl.dispose();
+    _portCtrl.dispose();
+    _dataCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final portText = _portCtrl.text.trim();
+    final port = int.tryParse(portText);
+    if (port == null || port < 1 || port > 65535) {
+      setState(() => _error = '端口必须是 1-65535 之间的整数');
+      return;
+    }
+    Navigator.of(context).pop(_SubStoreSettingsResult(
+      nodeBinary: _nodeCtrl.text.trim(),
+      port: port,
+      dataDir: _dataCtrl.text.trim(),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return AlertDialog(
+      backgroundColor: mc.surface,
+      title: const Text('Sub-Store 设置'),
+      content: SizedBox(
+        width: 460,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '若启动时提示「找不到 Node 运行时」，可在此指定本机的 Node 可执行文件路径；留空则自动在包内 substore 目录与系统 PATH 中探测。',
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.5,
+                  color: mc.inkSecondary,
+                ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: _nodeCtrl,
+                style: MerdianTheme.mono(size: 12.5),
+                decoration: const InputDecoration(
+                  labelText: 'Node 可执行文件路径',
+                  hintText: '例如 C:/Program Files/nodejs/node.exe',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _portCtrl,
+                keyboardType: TextInputType.number,
+                style: MerdianTheme.mono(size: 12.5),
+                decoration: const InputDecoration(
+                  labelText: '服务端口',
+                  hintText: '3001',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _dataCtrl,
+                style: MerdianTheme.mono(size: 12.5),
+                decoration: const InputDecoration(
+                  labelText: '数据目录（留空使用默认）',
+                  hintText: '例如 D:/Merdian/substore-data',
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: TextStyle(fontSize: 12, color: mc.danger),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        _ToolButton(
+          label: '取消',
+          icon: Icons.close_outlined,
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        _ToolButton(
+          label: '保存并应用',
+          icon: Icons.check_outlined,
+          filled: true,
+          onPressed: _submit,
+        ),
+      ],
+    );
   }
 }

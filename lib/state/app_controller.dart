@@ -218,6 +218,25 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 更新 Sub-Store 设置（Node 路径 / 端口 / 数据目录）并持久化、应用。
+  ///
+  /// 与本类通用的 [updateSettings] 不同，此方法只改动 Sub-Store 相关字段，
+  /// 不会触发 sing-box 核心重新加载，仅重启 Sub-Store 服务。
+  Future<void> updateSubstoreSettings({
+    required String nodeBinary,
+    required int port,
+    required String dataDir,
+  }) async {
+    _settings = _settings.copyWith(
+      substoreNodeBinary: nodeBinary.trim(),
+      substorePort: port,
+      substoreDataDir: dataDir.trim(),
+    );
+    await _storage.saveSettings(_settings);
+    await applySubstoreSettings();
+    notifyListeners();
+  }
+
   Future<void> startSubstore() async {
     _syncSubstoreSettings();
     await _substore.start();
