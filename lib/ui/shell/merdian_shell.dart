@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
@@ -14,6 +15,7 @@ import '../screens/routing_screen.dart';
 import '../screens/settings_screen.dart';
 import '../screens/template_deploy_screen.dart';
 import '../theme/merdian_theme.dart';
+import 'app_title_bar.dart';
 
 class MerdianShell extends StatefulWidget {
   const MerdianShell({super.key, required this.controller});
@@ -60,7 +62,12 @@ class _MerdianShellState extends State<MerdianShell> {
         final isDesktop = constraints.maxWidth >= 820;
 
         if (isDesktop) {
-          return Scaffold(
+          return DragToResizeArea(
+            child: Column(
+              children: [
+                const AppTitleBar(title: 'Merdian'),
+                Expanded(
+                  child: Scaffold(
             backgroundColor: mc.canvas,
             body: Row(
               children: [
@@ -78,6 +85,10 @@ class _MerdianShellState extends State<MerdianShell> {
                       Expanded(child: _buildActivePage()),
                     ],
                   ),
+                ),
+              ],
+                  ),
+                ),
                 ),
               ],
             ),
@@ -305,10 +316,10 @@ class _DesktopSidebar extends StatelessWidget {
           const Spacer(),
           // Bottom Live Telemetry Status Dock
           Container(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: mc.surface,
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(9),
               border: Border.all(color: mc.border),
             ),
             child: Column(
@@ -346,7 +357,7 @@ class _DesktopSidebar extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [

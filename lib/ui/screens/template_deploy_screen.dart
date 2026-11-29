@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -53,6 +54,8 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
   bool _loadingTemplates = true;
   bool _generating = false;
   bool _deploying = false;
+  bool _copied = false;
+  Timer? _copyResetTimer;
   _DeployOutcome? _outcome;
 
   @override
@@ -63,6 +66,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
 
   @override
   void dispose() {
+    _copyResetTimer?.cancel();
     _jsonController.dispose();
     _hostController.dispose();
     _userController.dispose();
@@ -96,9 +100,6 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
   }
 
   /// 按订阅前缀把当前节点整理为模板合成器需要的分组映射。
-  ///
-  /// 兼容 subscription_prefix / group_prefix / prefix / 节点前缀 元数据，
-  /// 以及用竖线分隔的 分组|节点名 形式 tag。
   Map<String, List<ProxyNode>> _buildGroups(ProfileEntry profile) {
     final groups = <String, List<ProxyNode>>{};
     for (final node in profile.nodes) {
@@ -167,6 +168,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
         _nodeCount = result.nodeCount;
         _groupTags = List<String>.from(result.groupTags);
         _warnings = List<String>.from(result.warnings);
+        _copied = false;
       });
       _showInfo('配置已生成');
     } catch (e) {
@@ -176,6 +178,15 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
     }
   }
 
+  void _markCopied() {
+    if (!mounted) return;
+    setState(() => _copied = true);
+    _copyResetTimer?.cancel();
+    _copyResetTimer = Timer(const Duration(milliseconds: 1400), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
   Future<void> _copyJson() async {
     final text = _jsonController.text;
     if (text.trim().isEmpty) {
@@ -183,7 +194,33 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
       return;
     }
     await Clipboard.setData(ClipboardData(text: text));
+    _markCopied();
     _showInfo('配置 JSON 已复制');
+  }
+
+  void _formatJson() {
+    final raw = _jsonController.text.trim();
+    if (raw.isEmpty) {
+      _showError('当前没有可格式化的配置 JSON');
+      return;
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      _jsonController.text = const JsonEncoder.withIndent('  ').convert(decoded);
+      _showInfo('配置已格式化');
+    } catch (e) {
+      _showError('JSON 格式无效：$e');
+    }
+  }
+
+  void _clearJson() {
+    setState(() {
+      _jsonController.clear();
+      _nodeCount = 0;
+      _groupTags = const [];
+      _warnings = const [];
+      _copied = false;
+    });
   }
 
   Future<void> _importTemplate() async {
@@ -404,30 +441,34 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                 Text(
                   '模板与部署',
                   style: TextStyle(
-                    fontSize: 17,
+                    fontSize: 20,
                     fontWeight: FontWeight.w700,
+                    letterSpacing: -0.3,
                     color: mc.inkPrimary,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
                   '选模板生成配置，再推送到 OpenWrt 设备',
-                  style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
+                  style: TextStyle(fontSize: 12, color: mc.inkSecondary),
                 ),
               ],
             ),
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 22),
-          child: _TabStrip(
-            labels: const <String>['模板生成', 'OpenWrt 部署'],
-            selectedIndex: _selectedTab,
-            onSelect: (index) => setState(() => _selectedTab = index),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: _TabStrip(
+              labels: const <String>['模板生成', 'OpenWrt 部署'],
+              selectedIndex: _selectedTab,
+              onSelect: (index) => setState(() => _selectedTab = index),
+            ),
           ),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 16),
         Expanded(
           child: IndexedStack(
             index: _selectedTab,
@@ -435,6 +476,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
               _TemplateTab(
                 loading: _loadingTemplates,
                 generating: _generating,
+                copied: _copied,
                 templates: _templates,
                 selectedTemplateId: _selectedTemplateId,
                 selectedTemplate: _selectedTemplate(),
@@ -448,6 +490,8 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                 onGenerate: _generateConfig,
                 onImport: _importTemplate,
                 onCopyJson: _copyJson,
+                onFormatJson: _formatJson,
+                onClearJson: _clearJson,
               ),
               _DeployTab(
                 hostController: _hostController,
@@ -533,23 +577,23 @@ class _TabStrip extends StatelessWidget {
     return Semantics(
       container: true,
       child: Container(
-        padding: const EdgeInsets.all(4),
+        height: 36,
+        padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
           color: mc.surfaceRecessed,
           borderRadius: BorderRadius.circular(9),
-          border: Border.all(color: mc.border),
+          border: Border.all(color: mc.border, width: 1),
         ),
         child: Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
             for (var i = 0; i < labels.length; i++) ...[
-              Expanded(
-                child: _FocusableTab(
-                  label: labels[i],
-                  selected: selectedIndex == i,
-                  onTap: () => onSelect(i),
-                ),
+              _FocusableTab(
+                label: labels[i],
+                selected: selectedIndex == i,
+                onTap: () => onSelect(i),
               ),
-              if (i != labels.length - 1) const SizedBox(width: 4),
+              if (i != labels.length - 1) const SizedBox(width: 2),
             ],
           ],
         ),
@@ -576,6 +620,7 @@ class _FocusableTab extends StatefulWidget {
 class _FocusableTabState extends State<_FocusableTab> {
   final FocusNode _focusNode = FocusNode();
   bool _focused = false;
+  bool _hovered = false;
 
   @override
   void dispose() {
@@ -589,8 +634,8 @@ class _FocusableTabState extends State<_FocusableTab> {
     final borderColor = _focused
         ? mc.accent
         : widget.selected
-            ? mc.borderStrong
-            : mc.border.withValues(alpha: 0);
+            ? mc.border
+            : Colors.transparent;
     return Focus(
       focusNode: _focusNode,
       onFocusChange: (focused) => setState(() => _focused = focused),
@@ -607,26 +652,216 @@ class _FocusableTabState extends State<_FocusableTab> {
         button: true,
         selected: widget.selected,
         label: widget.label,
-        child: GestureDetector(
-          onTap: widget.onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: widget.selected ? mc.surface : mc.surfaceRecessed,
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(
-                color: borderColor,
-                width: _focused ? 1.6 : 1,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              height: 30,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: widget.selected
+                    ? mc.surface
+                    : (_hovered ? mc.surfaceHover : Colors.transparent),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: borderColor, width: _focused ? 1.4 : 1),
+                boxShadow: widget.selected
+                    ? const [
+                        BoxShadow(
+                          color: Color(0x140F172A),
+                          blurRadius: 5,
+                          offset: Offset(0, 1),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight:
+                      widget.selected ? FontWeight.w600 : FontWeight.w500,
+                  color: widget.selected ? mc.inkPrimary : mc.inkSecondary,
+                ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PanelCard extends StatelessWidget {
+  const _PanelCard({
+    required this.children,
+    this.header,
+    this.padding = const EdgeInsets.all(20),
+  });
+
+  final Widget? header;
+  final List<Widget> children;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: mc.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: mc.border, width: 1),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0A0F172A),
+            blurRadius: 12,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ?header,
+          ...children,
+        ],
+      ),
+    );
+  }
+}
+
+class _CardHeading extends StatelessWidget {
+  const _CardHeading({required this.title, this.description});
+
+  final String title;
+  final String? description;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Semantics(
+      header: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: mc.inkPrimary,
+            ),
+          ),
+          if (description != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              description!,
+              style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DesktopBadge extends StatelessWidget {
+  const _DesktopBadge({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 9),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: mc.border, width: 1),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: TextStyle(fontSize: 11, color: mc.inkSecondary),
+          ),
+          const SizedBox(width: 5),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 110),
             child: Text(
-              widget.label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
-                color: widget.selected ? mc.inkPrimary : mc.inkSecondary,
+              value,
+              overflow: TextOverflow.ellipsis,
+              style: MerdianTheme.tabular(
+                size: 11.5,
+                weight: FontWeight.w600,
+                color: mc.inkPrimary,
               ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IconActionButton extends StatefulWidget {
+  const _IconActionButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+    this.active = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+  final bool active;
+
+  @override
+  State<_IconActionButton> createState() => _IconActionButtonState();
+}
+
+class _IconActionButtonState extends State<_IconActionButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Semantics(
+        button: true,
+        label: widget.tooltip,
+        child: GestureDetector(
+          onTap: widget.onPressed,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 150),
+            width: 30,
+            height: 30,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: widget.active
+                  ? mc.signalUpSoft
+                  : (_hovered ? mc.surfaceHover : Colors.transparent),
+              borderRadius: BorderRadius.circular(7),
+            ),
+            child: Icon(
+              widget.icon,
+              size: 16,
+              color: widget.active
+                  ? mc.signalUp
+                  : (_hovered ? mc.inkPrimary : mc.inkSecondary),
             ),
           ),
         ),
@@ -655,9 +890,14 @@ class _ConsoleButton extends StatelessWidget {
     final mc = context.mc;
     final onPrimary = Theme.of(context).colorScheme.onPrimary;
     final style = ButtonStyle(
+      animationDuration: const Duration(milliseconds: 150),
+      mouseCursor: WidgetStateProperty.resolveWith<MouseCursor>((states) {
+        if (states.contains(WidgetState.disabled)) return SystemMouseCursors.basic;
+        return SystemMouseCursors.click;
+      }),
       side: WidgetStateProperty.resolveWith<BorderSide?>((states) {
         if (states.contains(WidgetState.focused)) {
-          return BorderSide(color: mc.accent, width: 1.6);
+          return BorderSide(color: mc.accent, width: 1.4);
         }
         if (states.contains(WidgetState.disabled)) {
           return BorderSide(color: mc.border);
@@ -669,6 +909,7 @@ class _ConsoleButton extends StatelessWidget {
       }),
       backgroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
         if (states.contains(WidgetState.disabled)) return mc.surfaceRecessed;
+        if (states.contains(WidgetState.hovered) && !filled) return mc.surfaceHover;
         return filled ? mc.accent : mc.surface;
       }),
       foregroundColor: WidgetStateProperty.resolveWith<Color?>((states) {
@@ -681,91 +922,111 @@ class _ConsoleButton extends StatelessWidget {
             states.contains(WidgetState.pressed)) {
           return mc.accentSoft;
         }
-        if (states.contains(WidgetState.hovered)) return mc.surfaceHover;
         return null;
       }),
       textStyle: WidgetStateProperty.all<TextStyle?>(
         const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
       ),
       padding: WidgetStateProperty.all<EdgeInsetsGeometry>(
-        const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        const EdgeInsets.symmetric(horizontal: 13),
       ),
       minimumSize: WidgetStateProperty.all<Size>(const Size(0, 36)),
       shape: WidgetStateProperty.all<OutlinedBorder>(
-        const RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(8)),
-        ),
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
       elevation: WidgetStateProperty.all<double>(0),
     );
     final iconWidget = Icon(
       icon,
       size: 16,
-      color: onPressed == null ? mc.inkMuted : tone,
+      color: onPressed == null
+          ? mc.inkMuted
+          : (filled ? onPrimary : (tone ?? mc.inkSecondary)),
     );
-    final labelWidget = Text(label);
     return filled
         ? FilledButton.icon(
             onPressed: onPressed,
             icon: iconWidget,
-            label: labelWidget,
+            label: Text(label),
             style: style,
           )
         : OutlinedButton.icon(
             onPressed: onPressed,
             icon: iconWidget,
-            label: labelWidget,
+            label: Text(label),
             style: style,
           );
   }
 }
 
-class _SectionBlock extends StatelessWidget {
-  const _SectionBlock({
-    required this.title,
-    required this.children,
-    this.description,
-    this.topDivider = false,
+class _TemplateSelect extends StatefulWidget {
+  const _TemplateSelect({
+    required this.value,
+    required this.templates,
+    required this.onChanged,
   });
 
-  final String title;
-  final String? description;
-  final List<Widget> children;
-  final bool topDivider;
+  final String value;
+  final List<SubscribeTemplate> templates;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  State<_TemplateSelect> createState() => _TemplateSelectState();
+}
+
+class _TemplateSelectState extends State<_TemplateSelect> {
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    return Semantics(
-      container: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (topDivider) ...[
-            Divider(height: 1, thickness: 1, color: mc.border),
-            const SizedBox(height: 16),
-          ],
-          Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                color: mc.inkPrimary,
-              ),
-            ),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: mc.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: _hovered ? mc.borderStrong : mc.border,
+            width: 1,
           ),
-          if (description != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              description!,
-              style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: widget.value,
+            isExpanded: true,
+            icon: Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 18,
+              color: mc.inkSecondary,
             ),
-          ],
-          const SizedBox(height: 12),
-          ...children,
-        ],
+            style: TextStyle(
+              fontSize: 13,
+              color: mc.inkPrimary,
+              fontWeight: FontWeight.w500,
+            ),
+            dropdownColor: mc.surface,
+            menuMaxHeight: 280,
+            items: widget.templates
+                .map(
+                  (template) => DropdownMenuItem<String>(
+                    value: template.id,
+                    child: Text(
+                      (template.isBuiltIn ? '内置 · ' : '自定义 · ') +
+                          template.name,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                )
+                .toList(),
+            onChanged: widget.onChanged,
+          ),
+        ),
       ),
     );
   }
@@ -775,6 +1036,7 @@ class _TemplateTab extends StatelessWidget {
   const _TemplateTab({
     required this.loading,
     required this.generating,
+    required this.copied,
     required this.templates,
     required this.selectedTemplateId,
     required this.selectedTemplate,
@@ -786,10 +1048,13 @@ class _TemplateTab extends StatelessWidget {
     required this.onGenerate,
     required this.onImport,
     required this.onCopyJson,
+    required this.onFormatJson,
+    required this.onClearJson,
   });
 
   final bool loading;
   final bool generating;
+  final bool copied;
   final List<SubscribeTemplate> templates;
   final String? selectedTemplateId;
   final SubscribeTemplate? selectedTemplate;
@@ -801,202 +1066,275 @@ class _TemplateTab extends StatelessWidget {
   final VoidCallback onGenerate;
   final VoidCallback onImport;
   final VoidCallback onCopyJson;
+  final VoidCallback onFormatJson;
+  final VoidCallback onClearJson;
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
     final groupLabel = groupTags.isEmpty ? '无' : groupTags.join('、');
+    final hasJson = jsonController.text.trim().isNotEmpty;
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 4, 22, 22),
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
-        _SectionBlock(
-          title: '选择模板',
-          description: '选好模板后生成配置，再在下方预览。',
+        _PanelCard(
+          header: const _CardHeading(
+            title: '选择模板',
+            description: '模板来源：内置模板 / Sub-Store / 本地导入。选择后生成配置。',
+          ),
           children: [
+            const SizedBox(height: 16),
             if (loading)
               Text(
                 '正在读取本机模板…',
-                style: TextStyle(fontSize: 12.5, color: mc.inkMuted),
+                style: TextStyle(fontSize: 12, color: mc.inkMuted),
               )
             else if (templates.isEmpty)
               Text(
                 '暂无可用模板，请先导入模板 JSON。',
-                style: TextStyle(fontSize: 12.5, color: mc.inkMuted),
+                style: TextStyle(fontSize: 12, color: mc.inkMuted),
               )
             else
-              DropdownButtonFormField<String>(
-                initialValue: selectedTemplateId ?? templates.first.id,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '模板'),
-                items: templates
-                    .map(
-                      (template) => DropdownMenuItem<String>(
-                        value: template.id,
-                        child: Text(
-                          (template.isBuiltIn ? '内置模板 ' : '自定义模板 ') +
-                              template.name,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) {
-                  if (value != null) onSelectTemplate(value);
-                },
-              ),
-            const SizedBox(height: 10),
-            Text(
-              selectedTemplate?.description ?? '导入模板后将在此显示说明。',
-              style: TextStyle(
-                fontSize: 12.5,
-                color: selectedTemplate == null
-                    ? mc.inkMuted
-                    : mc.inkSecondary,
-              ),
-            ),
-            const SizedBox(height: 14),
-            Wrap(
-              spacing: 10,
-              runSpacing: 8,
-              children: [
-                _ConsoleButton(
-                  label: generating ? '生成中…' : '生成配置',
-                  icon: Icons.auto_awesome_outlined,
-                  filled: true,
-                  onPressed: generating || loading ? null : onGenerate,
-                ),
-                _ConsoleButton(
-                  label: '导入模板',
-                  icon: Icons.file_upload_outlined,
-                  onPressed: generating ? null : onImport,
-                ),
-              ],
-            ),
-          ],
-        ),
-        _SectionBlock(
-          topDivider: true,
-          title: '配置预览',
-          description: '生成后可在此编辑，推送时使用这里的文本。',
-          children: [
-            Wrap(
-              spacing: 18,
-              runSpacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                Semantics(
-                  label: '节点数 $nodeCount',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '节点数',
-                        style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        nodeCount.toString(),
-                        style: MerdianTheme.tabular(
-                          size: 12.5,
-                          color: mc.inkPrimary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 360),
-                  child: Semantics(
-                    label: '策略组 $groupLabel',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '策略组',
-                          style:
-                              TextStyle(fontSize: 12, color: mc.inkSecondary),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            groupLabel,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: mc.inkPrimary,
-                            ),
-                            overflow: TextOverflow.ellipsis,
+                          '模板',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: mc.inkSecondary,
                           ),
+                        ),
+                        const SizedBox(height: 6),
+                        _TemplateSelect(
+                          value: selectedTemplateId ?? templates.first.id,
+                          templates: templates,
+                          onChanged: (value) {
+                            if (value != null) onSelectTemplate(value);
+                          },
                         ),
                       ],
                     ),
                   ),
-                ),
-              ],
-            ),
-            if (warnings.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Semantics(
-                container: true,
-                label: '生成提示，共 ${warnings.length} 条',
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: mc.warningSoft,
-                    borderRadius: BorderRadius.circular(8),
+                  const SizedBox(width: 12),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 22),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _ConsoleButton(
+                          label: generating ? '生成中…' : '生成配置',
+                          icon: Icons.auto_awesome_outlined,
+                          filled: true,
+                          onPressed: generating || loading ? null : onGenerate,
+                        ),
+                        const SizedBox(width: 8),
+                        _ConsoleButton(
+                          label: '导入模板',
+                          icon: Icons.file_upload_outlined,
+                          onPressed: generating ? null : onImport,
+                        ),
+                      ],
+                    ),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                ],
+              ),
+            const SizedBox(height: 12),
+            Text(
+              selectedTemplate?.description ?? '导入模板后将在此显示说明。',
+              style: TextStyle(
+                fontSize: 12,
+                color: selectedTemplate == null ? mc.inkMuted : mc.inkSecondary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _PanelCard(
+          padding: EdgeInsets.zero,
+          header: Container(
+            padding: const EdgeInsets.fromLTRB(20, 18, 12, 14),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: mc.border, width: 1)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        '生成提示',
+                        '配置预览',
                         style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: mc.warning,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: mc.inkPrimary,
                         ),
                       ),
-                      for (final warning in warnings)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4),
-                          child: Text(
-                            warning,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: mc.inkPrimary,
-                            ),
-                          ),
-                        ),
+                      _DesktopBadge(label: '节点数', value: '$nodeCount'),
+                      _DesktopBadge(label: '策略组', value: groupLabel),
                     ],
                   ),
                 ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            TextField(
-              controller: jsonController,
-              minLines: 14,
-              maxLines: 14,
-              style: MerdianTheme.mono(size: 12),
-              decoration: const InputDecoration(
-                labelText: '配置 JSON',
-                hintText: '生成后可在此直接编辑',
-                alignLabelWithHint: true,
-              ),
+                const SizedBox(width: 8),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _IconActionButton(
+                      icon: copied ? Icons.check_rounded : Icons.copy_all_outlined,
+                      tooltip: copied ? '已复制' : '复制',
+                      active: copied,
+                      onPressed: onCopyJson,
+                    ),
+                    _IconActionButton(
+                      icon: Icons.format_align_left_outlined,
+                      tooltip: '格式化 JSON',
+                      onPressed: onFormatJson,
+                    ),
+                    _IconActionButton(
+                      icon: Icons.delete_outline,
+                      tooltip: '清空',
+                      onPressed: onClearJson,
+                    ),
+                  ],
+                ),
+              ],
             ),
-            const SizedBox(height: 10),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: _ConsoleButton(
-                label: '复制 JSON',
-                icon: Icons.copy_all_outlined,
-                onPressed: onCopyJson,
+          ),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (warnings.isNotEmpty) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: mc.warningSoft,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: mc.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '生成提示',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: mc.warning,
+                            ),
+                          ),
+                          for (final warning in warnings)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Text(
+                                warning,
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: mc.inkPrimary,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  _CodeEditor(controller: jsonController, hasContent: hasJson),
+                ],
               ),
             ),
           ],
         ),
       ],
+    );
+  }
+}
+
+class _CodeEditor extends StatelessWidget {
+  const _CodeEditor({required this.controller, required this.hasContent});
+
+  final TextEditingController controller;
+  final bool hasContent;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      height: 360,
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: mc.border, width: 1),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+              child: TextField(
+                controller: controller,
+                minLines: null,
+                maxLines: null,
+                expands: true,
+                keyboardType: TextInputType.multiline,
+                style: MerdianTheme.mono(size: 12.5, height: 1.5),
+                cursorColor: mc.accent,
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: EdgeInsets.zero,
+                  filled: false,
+                ),
+              ),
+            ),
+          ),
+          if (!hasContent)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.data_object_outlined,
+                        size: 28,
+                        color: mc.inkMuted.withValues(alpha: 0.7),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        '尚未生成配置',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: mc.inkSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '选择模板后点击「生成配置」，结果会显示在这里。',
+                        style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
     );
   }
 }
@@ -1044,19 +1382,22 @@ class _DeployTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final mc = context.mc;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 4, 22, 22),
+      padding: const EdgeInsets.fromLTRB(22, 0, 22, 22),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
-        _SectionBlock(
-          title: '连接设置',
-          description: '填写设备地址与认证信息，设置仅保存在本机。',
+        _PanelCard(
+          header: const _CardHeading(
+            title: '连接设置',
+            description: '填写设备地址与认证信息，设置仅保存在本机。',
+          ),
           children: [
+            const SizedBox(height: 16),
             if (deploying)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
                   '正在执行…',
-                  style: TextStyle(fontSize: 12.5, color: mc.accent),
+                  style: TextStyle(fontSize: 12, color: mc.accent),
                 ),
               ),
             Row(
@@ -1070,7 +1411,7 @@ class _DeployTab extends StatelessWidget {
                     enabled: enabled,
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 12),
                 Expanded(
                   flex: 2,
                   child: _DeployField(
@@ -1082,13 +1423,13 @@ class _DeployTab extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _DeployField(
               controller: userController,
               label: '用户名',
               enabled: enabled,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _DeployField(
               controller: passwordController,
               label: '密码',
@@ -1096,19 +1437,19 @@ class _DeployTab extends StatelessWidget {
               obscureText: true,
               helperText: '仅保存在本机，请勿在公共设备保存',
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _DeployField(
               controller: pathController,
               label: '远端配置路径',
               enabled: enabled,
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             _DeployField(
               controller: serviceController,
               label: '服务名',
               enabled: enabled,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 18),
             Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -1160,14 +1501,15 @@ class _DeployTab extends StatelessWidget {
             ),
           ],
         ),
-        _SectionBlock(
-          topDivider: true,
-          title: '执行结果',
+        const SizedBox(height: 16),
+        _PanelCard(
+          header: const _CardHeading(title: '执行结果'),
           children: [
+            const SizedBox(height: 12),
             if (outcome == null)
               Text(
                 '尚无操作记录。',
-                style: TextStyle(fontSize: 12.5, color: mc.inkMuted),
+                style: TextStyle(fontSize: 12, color: mc.inkMuted),
               )
             else
               _ResultPanel(outcome: outcome!),
@@ -1197,16 +1539,52 @@ class _DeployField extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TextField(
-      controller: controller,
-      enabled: enabled,
-      obscureText: obscureText,
-      keyboardType: keyboardType,
-      decoration: InputDecoration(
-        labelText: label,
-        helperText: helperText,
-        helperMaxLines: helperText == null ? null : 2,
-      ),
+    final mc = context.mc;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: mc.inkSecondary,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: controller,
+          enabled: enabled,
+          obscureText: obscureText,
+          keyboardType: keyboardType,
+          style: TextStyle(fontSize: 13, color: mc.inkPrimary),
+          decoration: InputDecoration(
+            hintText: helperText,
+            helperText: helperText,
+            helperMaxLines: helperText == null ? null : 2,
+            filled: true,
+            fillColor: mc.surface,
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            hintStyle: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: mc.border),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: mc.border),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: mc.accent, width: 1.3),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1242,8 +1620,8 @@ class _ResultPanel extends StatelessWidget {
               Text(
                 '${outcome.label}：$statusText',
                 style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
                   color: statusColor,
                 ),
               ),
@@ -1267,7 +1645,7 @@ class _ResultPanel extends StatelessWidget {
           const SizedBox(height: 10),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: mc.surfaceRecessed,
               borderRadius: BorderRadius.circular(8),
@@ -1325,4 +1703,3 @@ class _LogBlock extends StatelessWidget {
     );
   }
 }
-
