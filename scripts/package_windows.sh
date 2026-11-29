@@ -95,6 +95,25 @@ PS_EXE="$(command -v powershell.exe || command -v pwsh || true)"
 [[ -n "${PS_EXE}" ]] || die "PowerShell is required to create the zip archive"
 
 ensure_flutter_path
+
+ensure_go_path() {
+  if command -v go >/dev/null 2>&1; then return 0; fi
+  local candidates=(
+    "/c/Program Files/Go/bin"
+    "${HOME}/go/bin"
+    "/usr/local/go/bin"
+  )
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [[ -n "${candidate}" && -x "${candidate}/go" ]]; then
+      export PATH="${candidate}:${PATH}"
+      return 0
+    fi
+  done
+  return 0
+}
+ensure_go_path
+
 mkdir -p "${DIST_DIR}" "${STAGE_DIR}"
 rm -rf "${STAGE_DIR:?}/"*
 mkdir -p "${STAGE_DIR}"
