@@ -7,6 +7,7 @@ import '../../core/engine/subprocess_engine.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import 'routing_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key, required this.controller});
@@ -155,6 +156,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
           const SizedBox(height: 18),
+
+          // DNS & 路由 快捷入口
+          _SettingsSectionCard(
+            title: 'DNS 与路由',
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'DNS 设置 / DNS 规则 / 路由策略 / 路由规则',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: mc.inkPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '在独立页面集中配置域名解析与出站路由规则',
+                          style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => Scaffold(
+                            backgroundColor: mc.canvas,
+                            appBar: AppBar(
+                              backgroundColor: mc.surface,
+                              surfaceTintColor: Colors.transparent,
+                              elevation: 0,
+                              title: Text(
+                                'DNS 与路由',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: mc.inkPrimary,
+                                ),
+                              ),
+                            ),
+                            body: SafeArea(
+                              child: RoutingScreen(
+                                controller: widget.controller,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.alt_route_rounded, size: 17),
+                    label: const Text('打开 DNS 与路由'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
 
           // Appearance & Engine Section
           _SettingsSectionCard(

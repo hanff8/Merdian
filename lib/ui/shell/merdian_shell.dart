@@ -10,6 +10,7 @@ import '../screens/dashboard_screen.dart';
 import '../screens/logs_screen.dart';
 import '../screens/nodes_screen.dart';
 import '../screens/profiles_screen.dart';
+import '../screens/routing_screen.dart';
 import '../screens/settings_screen.dart';
 import '../theme/merdian_theme.dart';
 
@@ -37,7 +38,8 @@ class _MerdianShellState extends State<MerdianShell> {
       2 => ProfilesScreen(controller: ctrl),
       3 => ConnectionsScreen(controller: ctrl),
       4 => LogsScreen(controller: ctrl),
-      5 => SettingsScreen(controller: ctrl),
+      5 => RoutingScreen(controller: ctrl),
+      6 => SettingsScreen(controller: ctrl),
       _ => DashboardScreen(
           controller: ctrl,
           onOpenNodes: () => setState(() => _selectedIndex = 1),
@@ -81,7 +83,7 @@ class _MerdianShellState extends State<MerdianShell> {
         }
 
         // Mobile / Compact Adaptive Layout
-        final navIndex = _selectedIndex > 4 ? 0 : _selectedIndex;
+        final navIndex = _selectedIndex > 5 ? 0 : _selectedIndex;
         return Scaffold(
           backgroundColor: mc.canvas,
           appBar: AppBar(
@@ -137,11 +139,11 @@ class _MerdianShellState extends State<MerdianShell> {
               ),
               IconButton(
                 tooltip: '核心设置',
-                onPressed: () => setState(() => _selectedIndex = 5),
+                onPressed: () => setState(() => _selectedIndex = 6),
                 icon: Icon(
                   Icons.settings_outlined,
                   size: 19,
-                  color: _selectedIndex == 5 ? mc.accent : mc.inkSecondary,
+                  color: _selectedIndex == 6 ? mc.accent : mc.inkSecondary,
                 ),
               ),
               const SizedBox(width: 6),
@@ -179,6 +181,10 @@ class _MerdianShellState extends State<MerdianShell> {
               NavigationDestination(
                 icon: Icon(Icons.terminal_rounded),
                 label: '日志',
+              ),
+              NavigationDestination(
+                icon: Icon(Icons.alt_route_rounded),
+                label: '路由',
               ),
             ],
           ),
@@ -224,6 +230,7 @@ class _DesktopSidebar extends StatelessWidget {
             : null,
       ),
       (Icons.terminal_rounded, '内核日志', null),
+      (Icons.alt_route_rounded, '路由与 DNS', null),
       (Icons.settings_outlined, '核心设置', null),
     ];
 
