@@ -1,1 +1,0 @@
-import{_ as o,o as e,c as s,d as t,u as _,a,b as r}from"./index-50a5a846.js";const u={};function f(c,n){return e(),s("div",null," H5 Home ")}const m=o(u,[["render",f]]),i={};function d(c,n){return e(),s("div",null," PC Home ")}const l=o(i,[["render",d]]),k=t({__name:"index",setup(c){const{isPc:n}=_();return(p,x)=>a(n)?(e(),r(l,{key:0})):(e(),r(m,{key:1}))}});export{k as default};
