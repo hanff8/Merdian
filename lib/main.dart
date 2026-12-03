@@ -52,6 +52,9 @@ class _MerdianAppState extends State<MerdianApp> {
         if (widget.controller.isConnected) {
           await widget.controller.stopTunnel();
         }
+        if (widget.controller.substore.isRunning) {
+          await widget.controller.stopSubstore();
+        }
         return AppExitResponse.exit;
       },
     );

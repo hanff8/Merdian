@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../net/port_inspector.dart';
+
 /// Sub-Store 后端运行状态。
 enum SubStoreStatus {
   /// 未安装/未找到运行时。
@@ -70,10 +72,46 @@ class SubStoreService {
   Stream<SubStoreStatus> get statusStream => _statusController.stream;
   Stream<List<String>> get logStream => _logController.stream;
 
-  /// 访问 Sub-Store Web UI 的本地地址。
+  /// 访问 Sub-Store 后端的本地根地址。
   String get baseUrl => 'http://127.0.0.1:$port';
 
+  /// 访问 Sub-Store 前端 UI 的地址（自动通过 `?api=` 绑定本机后端，免手动配置）。
+  String get frontendUrl =>
+      '$baseUrl/?api=${Uri.encodeQueryComponent(baseUrl)}';
+
   bool get isRunning => _status == SubStoreStatus.running;
+
+  final PortInspector _portInspector = PortInspector();
+
+  /// 启动前探测目标端口是否已被其他进程占用；空闲或为当前已托管实例返回 `null`。
+  Future<PortOccupant?> checkPortConflict() async {
+    if (_process != null && _status == SubStoreStatus.running) {
+      return null;
+    }
+    return _portInspector.inspectPort(port);
+  }
+
+  /// 按用户确认终止占用进程并等待端口释放。
+  Future<bool> killPortOccupant(PortOccupant occupant) async {
+    if (!occupant.canKill) return false;
+    final targetPid = occupant.pid!;
+    final label = occupant.processName != null
+        ? '${occupant.processName} (PID $targetPid)'
+        : 'PID $targetPid';
+    _log('按用户确认终止占用端口 ${occupant.port} 的进程: $label');
+    final killed = await _portInspector.killProcess(targetPid);
+    if (!killed) {
+      _log('[err] 无法终止进程 $label（可能需要管理员权限）');
+      return false;
+    }
+    final freed = await _portInspector.waitPortFree(occupant.port);
+    if (!freed) {
+      _log('[err] 进程 $label 已终止，但端口 ${occupant.port} 仍未释放');
+      return false;
+    }
+    _log('端口 ${occupant.port} 已释放');
+    return true;
+  }
 
   void _setStatus(SubStoreStatus status) {
     if (_status == status) return;
@@ -133,13 +171,16 @@ class SubStoreService {
       return substoreEntry.trim();
     }
     final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final cwd = Directory.current.path;
     final candidates = <String>[
       if (Platform.isWindows) ...<String>[
         '$exeDir\\substore\\substore.js',
         '$exeDir\\substore\\app.js',
+        '$cwd\\tool\\substore\\substore.js',
       ] else ...<String>[
         '$exeDir/substore/substore.js',
         '$exeDir/substore/app.js',
+        '$cwd/tool/substore/substore.js',
       ],
       if (dataDir.isNotEmpty)
         Platform.isWindows ? '$dataDir\\substore.js' : '$dataDir/substore.js',
@@ -154,10 +195,12 @@ class SubStoreService {
   /// 用于 merge 模式：UI 与 API 同端口服务。
   String? _resolveFrontendDir(String entry) {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
+    final cwd = Directory.current.path;
     final sep = Platform.isWindows ? '\\' : '/';
     final candidates = <String>[
       '$exeDir${sep}substore${sep}frontend',
       '${File(entry).parent.path}${sep}frontend',
+      '$cwd${sep}tool${sep}substore${sep}frontend',
     ];
     for (final c in candidates) {
       final indexHtml = '$c${sep}index.html';
@@ -206,6 +249,8 @@ class SubStoreService {
       final env = Map<String, String>.from(Platform.environment);
       env['SUB_STORE_BACKEND_API_PORT'] = '$port';
       env['SUB_STORE_BACKEND_API_HOST'] = '127.0.0.1';
+      env['SUB_STORE_CORS_ALLOWED_ORIGINS'] =
+          'http://127.0.0.1:$port,http://localhost:$port';
       if (dataDir.isNotEmpty) env['SUB_STORE_DATA_BASE_PATH'] = dataDir;
       final feDir = _resolveFrontendDir(entry);
       if (feDir != null) {
