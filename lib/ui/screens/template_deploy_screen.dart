@@ -15,6 +15,7 @@ import '../../core/models/proxy_node.dart';
 import '../../core/storage/storage_service.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
 
 /// 订阅模板生成与 OpenWrt 部署界面。
 ///
@@ -530,36 +531,17 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final mc = context.mc;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Semantics(
-          header: true,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 18, 22, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '模板与部署',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
-                    color: mc.inkPrimary,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '选模板生成配置，再推送到 OpenWrt 设备',
-                  style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-                ),
-              ],
-            ),
+        const Padding(
+          padding: EdgeInsets.fromLTRB(22, 22, 22, 0),
+          child: MerdianPageHeader(
+            title: '模板与部署',
+            subtitle: '选模板生成配置，再推送到 OpenWrt 设备',
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 22),
           child: Align(
@@ -571,7 +553,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 14),
         Expanded(
           child: IndexedStack(
             index: _selectedTab,
@@ -683,7 +665,6 @@ class _TabStrip extends StatelessWidget {
     return Semantics(
       container: true,
       child: Container(
-        height: 36,
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
           color: mc.surfaceRecessed,
@@ -699,7 +680,7 @@ class _TabStrip extends StatelessWidget {
                 selected: selectedIndex == i,
                 onTap: () => onSelect(i),
               ),
-              if (i != labels.length - 1) const SizedBox(width: 2),
+              if (i != labels.length - 1) const SizedBox(width: 3),
             ],
           ],
         ),
@@ -766,21 +747,21 @@ class _FocusableTabState extends State<_FocusableTab> {
             onTap: widget.onTap,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 150),
-              height: 30,
-              padding: const EdgeInsets.symmetric(horizontal: 14),
+              height: 26,
+              padding: const EdgeInsets.symmetric(horizontal: 13),
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: widget.selected
                     ? mc.surface
                     : (_hovered ? mc.surfaceHover : Colors.transparent),
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: BorderRadius.circular(7),
                 border: Border.all(color: borderColor, width: _focused ? 1.4 : 1),
                 boxShadow: widget.selected
-                    ? const [
+                    ? [
                         BoxShadow(
-                          color: Color(0x140F172A),
+                          color: mc.cardShadow,
                           blurRadius: 5,
-                          offset: Offset(0, 1),
+                          offset: const Offset(0, 1),
                         ),
                       ]
                     : null,
@@ -788,10 +769,12 @@ class _FocusableTabState extends State<_FocusableTab> {
               child: Text(
                 widget.label,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13,
                   fontWeight:
                       widget.selected ? FontWeight.w600 : FontWeight.w500,
-                  color: widget.selected ? mc.inkPrimary : mc.inkSecondary,
+                  color: widget.selected || _hovered
+                      ? mc.inkPrimary
+                      : mc.inkSecondary,
                 ),
               ),
             ),
@@ -806,7 +789,7 @@ class _PanelCard extends StatelessWidget {
   const _PanelCard({
     required this.children,
     this.header,
-    this.padding = const EdgeInsets.all(20),
+    this.padding = const EdgeInsets.all(16),
   });
 
   final Widget? header;
@@ -822,13 +805,7 @@ class _PanelCard extends StatelessWidget {
         color: mc.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: mc.border, width: 1),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0A0F172A),
-            blurRadius: 12,
-            offset: Offset(0, 2),
-          ),
-        ],
+        boxShadow: MerdianTheme.cardShadowFor(mc),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -858,7 +835,7 @@ class _CardHeading extends StatelessWidget {
           Text(
             title,
             style: TextStyle(
-              fontSize: 14,
+              fontSize: 13,
               fontWeight: FontWeight.w600,
               color: mc.inkPrimary,
             ),
@@ -867,7 +844,7 @@ class _CardHeading extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               description!,
-              style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+              style: TextStyle(fontSize: 11.5, color: mc.inkSecondary),
             ),
           ],
         ],
@@ -890,7 +867,7 @@ class _DesktopBadge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 9),
       decoration: BoxDecoration(
         color: mc.surfaceRecessed,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(7),
         border: Border.all(color: mc.border, width: 1),
       ),
       child: Row(
@@ -898,7 +875,7 @@ class _DesktopBadge extends StatelessWidget {
         children: [
           Text(
             label,
-            style: TextStyle(fontSize: 11, color: mc.inkSecondary),
+            style: TextStyle(fontSize: 11.5, color: mc.inkSecondary),
           ),
           const SizedBox(width: 5),
           ConstrainedBox(
@@ -1031,12 +1008,12 @@ class _ConsoleButton extends StatelessWidget {
         return null;
       }),
       textStyle: WidgetStateProperty.all<TextStyle?>(
-        const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+        const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
       ),
       padding: WidgetStateProperty.all<EdgeInsetsGeometry>(
         const EdgeInsets.symmetric(horizontal: 13),
       ),
-      minimumSize: WidgetStateProperty.all<Size>(const Size(0, 36)),
+      minimumSize: WidgetStateProperty.all<Size>(const Size(0, 32)),
       shape: WidgetStateProperty.all<OutlinedBorder>(
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
@@ -1193,16 +1170,16 @@ class _TemplateTab extends StatelessWidget {
             description: '模板来源：内置模板 / Sub-Store / 本地导入。选择后生成配置。',
           ),
           children: [
-            const SizedBox(height: 16),
+            const SizedBox(height: 10),
             if (loading)
               Text(
                 '正在读取本机模板…',
-                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
               )
             else if (templates.isEmpty)
               Text(
                 '暂无可用模板，请先导入模板 JSON。',
-                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
               )
             else
               Row(
@@ -1215,7 +1192,7 @@ class _TemplateTab extends StatelessWidget {
                         Text(
                           '模板',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
                             color: mc.inkSecondary,
                           ),
@@ -1264,17 +1241,17 @@ class _TemplateTab extends StatelessWidget {
             Text(
               selectedTemplate?.description ?? '导入模板后将在此显示说明。',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 color: selectedTemplate == null ? mc.inkMuted : mc.inkSecondary,
               ),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         _PanelCard(
           padding: EdgeInsets.zero,
           header: Container(
-            padding: const EdgeInsets.fromLTRB(20, 18, 12, 14),
+            padding: const EdgeInsets.fromLTRB(16, 12, 12, 10),
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: mc.border, width: 1)),
             ),
@@ -1289,7 +1266,7 @@ class _TemplateTab extends StatelessWidget {
                       Text(
                         '配置预览',
                         style: TextStyle(
-                          fontSize: 14,
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
                           color: mc.inkPrimary,
                         ),
@@ -1326,7 +1303,7 @@ class _TemplateTab extends StatelessWidget {
           ),
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1345,7 +1322,7 @@ class _TemplateTab extends StatelessWidget {
                           Text(
                             '生成提示',
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: mc.warning,
                             ),
@@ -1440,7 +1417,7 @@ class _CodeEditor extends StatelessWidget {
                       const SizedBox(height: 4),
                       Text(
                         '选择模板后点击「生成配置」，结果会显示在这里。',
-                        style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                        style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
                       ),
                     ],
                   ),
@@ -1507,13 +1484,13 @@ class _DeployTab extends StatelessWidget {
             description: '填写设备地址与认证信息，设置仅保存在本机。',
           ),
           children: [
-            const SizedBox(height: 16),
+            const SizedBox(height: 10),
             if (deploying)
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: Text(
                   '正在执行…',
-                  style: TextStyle(fontSize: 12, color: mc.accent),
+                  style: TextStyle(fontSize: 11.5, color: mc.accent),
                 ),
               ),
             Row(
@@ -1622,7 +1599,7 @@ class _DeployTab extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         _PanelCard(
           header: const _CardHeading(title: '执行结果'),
           children: [
@@ -1630,7 +1607,7 @@ class _DeployTab extends StatelessWidget {
             if (outcome == null)
               Text(
                 '尚无操作记录。',
-                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
               )
             else
               _ResultPanel(outcome: outcome!),
@@ -1667,7 +1644,7 @@ class _DeployField extends StatelessWidget {
         Text(
           label,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: 11.5,
             fontWeight: FontWeight.w600,
             color: mc.inkSecondary,
           ),
@@ -1741,7 +1718,7 @@ class _ResultPanel extends StatelessWidget {
               Text(
                 '${outcome.label}：$statusText',
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 13,
                   fontWeight: FontWeight.w600,
                   color: statusColor,
                 ),
@@ -1895,7 +1872,7 @@ class _RouteTabState extends State<_RouteTab> {
               _parseError == null
                   ? '生成后可在此编辑策略组与路由规则'
                   : '请回到「模板生成」页签修正 JSON 后重试',
-              style: TextStyle(fontSize: 12, color: mc.inkMuted),
+              style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
             ),
           ],
         ),
@@ -1914,11 +1891,11 @@ class _RouteTabState extends State<_RouteTab> {
             description: 'selector / urltest 出站组；可编辑 tag、成员与类型。',
           ),
           children: [
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             if (groups.isEmpty)
               Text(
                 '暂无策略组，点击下方按钮新增。',
-                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
               )
             else
               for (var i = 0; i < groups.length; i++)
@@ -1934,18 +1911,18 @@ class _RouteTabState extends State<_RouteTab> {
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         _PanelCard(
           header: const _CardHeading(
             title: '路由规则',
             description: '按顺序匹配；越靠前越优先，可上移/下移调整顺序。',
           ),
           children: [
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             if (rules.isEmpty)
               Text(
                 '暂无路由规则，点击下方按钮新增。',
-                style: TextStyle(fontSize: 12, color: mc.inkMuted),
+                style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
               )
             else
               for (var i = 0; i < rules.length; i++)
@@ -2019,7 +1996,7 @@ class _RouteTabState extends State<_RouteTab> {
             ],
           ),
           const SizedBox(height: 8),
-          Text('成员', style: TextStyle(fontSize: 11, color: mc.inkSecondary)),
+          Text('成员', style: TextStyle(fontSize: 11.5, color: mc.inkSecondary)),
           const SizedBox(height: 4),
           group.members.isEmpty
               ? Text('（无成员）',
@@ -2071,7 +2048,7 @@ class _RouteTabState extends State<_RouteTab> {
               children: [
                 if (conditions.isEmpty)
                   Text('动作步骤',
-                      style: TextStyle(fontSize: 12, color: mc.inkMuted))
+                      style: TextStyle(fontSize: 11.5, color: mc.inkMuted))
                 else
                   Wrap(
                     spacing: 6,
@@ -2277,7 +2254,7 @@ class _GroupDialogState extends State<_GroupDialog> {
             Text(
               '类型',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: mc.inkSecondary,
               ),
@@ -2295,7 +2272,7 @@ class _GroupDialogState extends State<_GroupDialog> {
             Text(
               '成员（从现有 outbound tag 选择）',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: mc.inkSecondary,
               ),
@@ -2420,7 +2397,7 @@ class _RuleDialogState extends State<_RuleDialog> {
             Text(
               '匹配类型',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: mc.inkSecondary,
               ),
@@ -2447,7 +2424,7 @@ class _RuleDialogState extends State<_RuleDialog> {
             Text(
               '目标 outbound',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
                 color: mc.inkSecondary,
               ),
@@ -2541,7 +2518,7 @@ class _PreviewDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    final metaStyle = TextStyle(fontSize: 12, color: mc.inkSecondary);
+    final metaStyle = TextStyle(fontSize: 11.5, color: mc.inkSecondary);
     return AlertDialog(
       backgroundColor: mc.surface,
       title: Text(
@@ -2639,7 +2616,7 @@ class _PreviewMetaRow extends StatelessWidget {
             width: 64,
             child: Text(
               label,
-              style: TextStyle(fontSize: 12, color: mc.inkMuted),
+              style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
             ),
           ),
           Expanded(child: SelectableText(value, style: style)),

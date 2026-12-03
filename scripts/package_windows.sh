@@ -18,7 +18,7 @@ STRICT_CORE=0
 SKIP_INSTALLERS=0
 SING_BOX_EXE="${SING_BOX_EXE:-}"
 FLUTTER_BIN="${FLUTTER_BIN:-}"
-WITH_SUBSTORE=0
+WITH_SUBSTORE="auto"
 NODE_EXE="${NODE_EXE:-}"
 
 log()  { printf '\n==> %s\n' "$*"; }
@@ -62,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --out-dir)       DIST_DIR="$2"; shift 2 ;;
     --sing-box-exe)  SING_BOX_EXE="$2"; shift 2 ;;
     --with-substore) WITH_SUBSTORE=1; shift ;;
+    --skip-substore) WITH_SUBSTORE=0; shift ;;
     -h|--help)       usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
@@ -204,8 +205,15 @@ if [[ -n "${EXTERNAL_SOURCE}" ]]; then
 fi
 
 SUBSTORE_MODE="none"
+SUBSTORE_SRC="${ROOT_DIR}/tool/substore"
+if [[ "${WITH_SUBSTORE}" == "auto" ]]; then
+  if [[ -f "${SUBSTORE_SRC}/substore.js" && -f "${SUBSTORE_SRC}/frontend/index.html" ]]; then
+    WITH_SUBSTORE=1
+  else
+    WITH_SUBSTORE=0
+  fi
+fi
 if [[ "${WITH_SUBSTORE}" == "1" ]]; then
-  SUBSTORE_SRC="${ROOT_DIR}/tool/substore"
   [[ -f "${SUBSTORE_SRC}/substore.js" ]] || die "--with-substore set but ${SUBSTORE_SRC}/substore.js is missing"
   [[ -d "${SUBSTORE_SRC}/frontend" ]] || die "--with-substore set but ${SUBSTORE_SRC}/frontend is missing"
   SUBSTORE_STAGE="${STAGE_DIR}/substore"
@@ -271,7 +279,7 @@ if [[ "${SKIP_INSTALLERS}" == "0" ]]; then
   fi
   if [[ -n "${ISCC_BIN}" && -f "${ISCC_BIN}" ]]; then
     log "Building Inno Setup EXE installer"
-    "${ISCC_BIN}" "${ROOT_DIR}/windows/packaging/Merdian.iss"
+    "${ISCC_BIN}" "/DSourceDir=${WIN_STAGE}" "${ROOT_DIR}/windows/packaging/Merdian.iss"
     cp "${ROOT_DIR}/build/windows/installer/Merdian-setup.exe" "${DIST_DIR}/"
   else
     warn "Inno Setup 6 not found; skipped Merdian-setup.exe"

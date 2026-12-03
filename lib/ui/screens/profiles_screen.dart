@@ -6,6 +6,7 @@ import '../../core/models/profile_entry.dart';
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
 
 class ProfilesScreen extends StatefulWidget {
   const ProfilesScreen({super.key, required this.controller});
@@ -352,7 +353,6 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final mc = context.mc;
     final ctrl = widget.controller;
     final profiles = ctrl.profiles;
     final dateFmt = DateFormat('yyyy-MM-dd HH:mm');
@@ -362,253 +362,481 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '订阅与配置文件管理',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: mc.inkPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '支持远程机场订阅、多协议分享链接自动合成与 sing-box v1.14 原生 JSON 托管',
-                    style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
-                  ),
-                ],
+          MerdianPageHeader(
+            title: '订阅与配置文件管理',
+            subtitle: '支持远程机场订阅、多协议分享链接自动合成与 sing-box v1.14 原生 JSON 托管',
+            badge: MerdianPill(text: '${profiles.length} 个配置'),
+            actions: [
+              _HeaderActionButton(
+                icon: Icons.code_rounded,
+                label: '检视运行配置',
+                onTap: () => _showConfigInspector(),
               ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () => _showConfigInspector(),
-                    icon: const Icon(Icons.code_rounded, size: 16),
-                    label: const Text('检视运行配置'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: _showImportContentDialog,
-                    icon: const Icon(Icons.post_add_rounded, size: 16),
-                    label: const Text('导入链接 / JSON'),
-                  ),
-                  FilledButton.icon(
-                    onPressed: _showAddSubscriptionDialog,
-                    icon: const Icon(Icons.add_link_rounded, size: 17),
-                    label: const Text('添加远程订阅'),
-                  ),
-                ],
+              _HeaderActionButton(
+                icon: Icons.post_add_rounded,
+                label: '导入链接 / JSON',
+                onTap: _showImportContentDialog,
+              ),
+              _HeaderActionButton(
+                icon: Icons.add_link_rounded,
+                label: '添加远程订阅',
+                primary: true,
+                onTap: _showAddSubscriptionDialog,
               ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
           Expanded(
             child: ListView.separated(
               itemCount: profiles.length,
               separatorBuilder: (_, _) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 final entry = profiles[index];
-                final isActive = entry.id == ctrl.activeProfile?.id;
-                final isRefreshing = _refreshingIds.contains(entry.id);
-                final quota = entry.quota;
-
-                return Container(
-                  decoration: BoxDecoration(
-                    color: mc.surface,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: isActive ? mc.accent : mc.border,
-                      width: isActive ? 1.4 : 1.0,
-                    ),
-                  ),
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            width: 9,
-                            height: 9,
-                            decoration: BoxDecoration(
-                              color: isActive ? mc.accent : mc.borderStrong,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Text(
-                              entry.name,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                                color: mc.inkPrimary,
-                              ),
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 3,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isActive
-                                  ? mc.accentSoft
-                                  : mc.surfaceRecessed,
-                              borderRadius: BorderRadius.circular(5),
-                              border: Border.all(color: mc.border),
-                            ),
-                            child: Text(
-                              isActive ? '当前启用 · ${entry.kind.label}' : entry.kind.label,
-                              style: MerdianTheme.mono(
-                                size: 11,
-                                color: isActive ? mc.accent : mc.inkSecondary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 18,
-                        runSpacing: 6,
-                        children: [
-                          Text(
-                            '节点数量: ${entry.nodes.length}',
-                            style: MerdianTheme.mono(
-                              size: 12,
-                              color: mc.inkSecondary,
-                            ),
-                          ),
-                          Text(
-                            '更新时间: ${dateFmt.format(entry.updatedAt)}',
-                            style: MerdianTheme.mono(
-                              size: 12,
-                              color: mc.inkMuted,
-                            ),
-                          ),
-                          if (entry.subscriptionUrl.isNotEmpty)
-                            Text(
-                              entry.subscriptionUrl,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: MerdianTheme.mono(
-                                size: 11.5,
-                                color: mc.inkMuted,
-                              ),
-                            ),
-                        ],
-                      ),
-                      if (quota != null && quota.totalBytes > 0) ...[
-                        const SizedBox(height: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(4),
-                          child: LinearProgressIndicator(
-                            value: quota.usageRatio,
-                            minHeight: 6,
-                            backgroundColor: mc.surfaceRecessed,
-                            valueColor: AlwaysStoppedAnimation<Color>(
-                              quota.usageRatio > 0.85 ? mc.warning : mc.accent,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            Text(
-                              '已用 ${formatBytes(quota.usedBytes)} / 总计 ${formatBytes(quota.totalBytes)}',
-                              style: MerdianTheme.mono(
-                                size: 11.5,
-                                color: mc.inkSecondary,
-                              ),
-                            ),
-                            const Spacer(),
-                            if (quota.expireDate != null)
-                              Text(
-                                '到期 ${DateFormat('yyyy-MM-dd').format(quota.expireDate!)}',
-                                style: MerdianTheme.mono(
-                                  size: 11.5,
-                                  color: mc.inkMuted,
-                                ),
-                              ),
-                          ],
-                        ),
-                      ],
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          if (!isActive)
-                            FilledButton.tonal(
-                              onPressed: () => ctrl.selectProfile(entry.id),
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                              ),
-                              child: const Text('设为活动配置'),
-                            )
-                          else
-                            Text(
-                              '已绑定到当前隧道',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: mc.signalUp,
-                              ),
-                            ),
-                          const Spacer(),
-                          if (entry.kind == ProfileKind.subscription &&
-                              entry.subscriptionUrl.isNotEmpty)
-                            TextButton.icon(
-                              onPressed: isRefreshing
-                                  ? null
-                                  : () => _refreshOne(entry),
-                              icon: isRefreshing
-                                  ? const SizedBox(
-                                      width: 13,
-                                      height: 13,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 1.8,
-                                      ),
-                                    )
-                                  : const Icon(Icons.sync_rounded, size: 16),
-                              label: const Text('同步订阅'),
-                            ),
-                          TextButton.icon(
-                            onPressed: () =>
-                                _showConfigInspector(editableEntry: entry),
-                            icon: const Icon(
-                              Icons.edit_note_rounded,
-                              size: 17,
-                            ),
-                            label: const Text('JSON 编辑'),
-                          ),
-                          if (profiles.length > 1)
-                            IconButton(
-                              tooltip: '删除配置',
-                              onPressed: () => ctrl.deleteProfile(entry.id),
-                              icon: Icon(
-                                Icons.delete_outline_rounded,
-                                size: 18,
-                                color: mc.danger,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
+                return _ProfileCard(
+                  entry: entry,
+                  isActive: entry.id == ctrl.activeProfile?.id,
+                  isRefreshing: _refreshingIds.contains(entry.id),
+                  canDelete: profiles.length > 1,
+                  updatedLabel: dateFmt.format(entry.updatedAt),
+                  onActivate: () => ctrl.selectProfile(entry.id),
+                  onRefresh: () => _refreshOne(entry),
+                  onInspect: () =>
+                      _showConfigInspector(editableEntry: entry),
+                  onDelete: () => ctrl.deleteProfile(entry.id),
                 );
               },
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 页头操作按钮
+// -----------------------------------------------------------------------------
+
+/// 页头操作按钮：与首页一致的圆角 9 描边/主色按钮，带 hover 强调。
+class _HeaderActionButton extends StatefulWidget {
+  const _HeaderActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool primary;
+
+  @override
+  State<_HeaderActionButton> createState() => _HeaderActionButtonState();
+}
+
+class _HeaderActionButtonState extends State<_HeaderActionButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final primary = widget.primary;
+    final fg = primary ? Colors.white : mc.inkPrimary;
+
+    final Color bg;
+    final Color border;
+    if (primary) {
+      bg = _hovered ? mc.accentEnd : mc.accent;
+      border = Colors.transparent;
+    } else {
+      bg = _hovered ? mc.surfaceHover : mc.surface;
+      border = _hovered ? mc.borderStrong : mc.border;
+    }
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(color: border),
+            boxShadow: primary
+                ? [
+                    BoxShadow(
+                      color: mc.accent.withValues(alpha: 0.28),
+                      blurRadius: 12,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(widget.icon, size: 15, color: fg),
+              const SizedBox(width: 6),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 配置卡片
+// -----------------------------------------------------------------------------
+
+class _ProfileCard extends StatelessWidget {
+  const _ProfileCard({
+    required this.entry,
+    required this.isActive,
+    required this.isRefreshing,
+    required this.canDelete,
+    required this.updatedLabel,
+    required this.onActivate,
+    required this.onRefresh,
+    required this.onInspect,
+    required this.onDelete,
+  });
+
+  final ProfileEntry entry;
+  final bool isActive;
+  final bool isRefreshing;
+  final bool canDelete;
+  final String updatedLabel;
+  final VoidCallback onActivate;
+  final VoidCallback onRefresh;
+  final VoidCallback onInspect;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final quota = entry.quota;
+
+    return MerdianCard(
+      highlighted: isActive,
+      highlightColor: mc.accent,
+      radius: 12,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: isActive ? mc.accent : mc.borderStrong,
+                  shape: BoxShape.circle,
+                  boxShadow: isActive
+                      ? [
+                          BoxShadow(
+                            color: mc.accent.withValues(alpha: 0.5),
+                            blurRadius: 6,
+                          ),
+                        ]
+                      : null,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  entry.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: mc.inkPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              MerdianPill(
+                text: isActive
+                    ? '当前启用 · ${entry.kind.label}'
+                    : entry.kind.label,
+                fg: isActive ? mc.accent : mc.inkSecondary,
+                bg: isActive ? mc.accentSoft : mc.surfaceRecessed,
+                borderColor: isActive
+                    ? mc.accent.withValues(alpha: 0.35)
+                    : mc.borderSubtle,
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 12,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              MerdianPill(
+                icon: Icons.hub_outlined,
+                text: '节点 ${entry.nodes.length}',
+              ),
+              Text(
+                '更新时间: $updatedLabel',
+                style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
+              ),
+              if (entry.subscriptionUrl.isNotEmpty)
+                Text(
+                  entry.subscriptionUrl,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
+                ),
+            ],
+          ),
+          if (quota != null && quota.totalBytes > 0) ...[
+            const SizedBox(height: 10),
+            _QuotaBar(quota: quota),
+            const SizedBox(height: 7),
+            Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    '已用 ${formatBytes(quota.usedBytes)} / 总计 ${formatBytes(quota.totalBytes)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MerdianTheme.mono(
+                      size: 11.5,
+                      color: mc.inkSecondary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                MerdianPill(
+                  text: '${(quota.usageRatio * 100).toStringAsFixed(0)}%',
+                  fg: quota.usageRatio > 0.85 ? mc.warning : mc.accent,
+                  bg: quota.usageRatio > 0.85 ? mc.warningSoft : mc.accentSoft,
+                  borderColor: (quota.usageRatio > 0.85
+                          ? mc.warning
+                          : mc.accent)
+                      .withValues(alpha: 0.3),
+                ),
+                const Spacer(),
+                if (quota.expireDate != null) ...[
+                  Icon(Icons.event_rounded, size: 13, color: mc.inkMuted),
+                  const SizedBox(width: 4),
+                  Text(
+                    '到期 ${DateFormat('yyyy-MM-dd').format(quota.expireDate!)}',
+                    style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
+                  ),
+                ],
+              ],
+            ),
+          ],
+          const SizedBox(height: 10),
+          Divider(height: 1, color: mc.borderSubtle),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              if (!isActive)
+                _CardAction(
+                  icon: Icons.radio_button_checked_rounded,
+                  label: '设为活动配置',
+                  onTap: onActivate,
+                  tone: mc.accent,
+                  filled: true,
+                )
+              else
+                MerdianPill(
+                  icon: Icons.check_circle_outline_rounded,
+                  text: '已绑定到当前隧道',
+                  fg: mc.signalUp,
+                  bg: mc.signalUpSoft,
+                  borderColor: mc.signalUp.withValues(alpha: 0.3),
+                  mono: false,
+                ),
+              const Spacer(),
+              if (entry.kind == ProfileKind.subscription &&
+                  entry.subscriptionUrl.isNotEmpty)
+                _CardAction(
+                  icon: Icons.sync_rounded,
+                  label: '同步订阅',
+                  onTap: onRefresh,
+                  busy: isRefreshing,
+                ),
+              _CardAction(
+                icon: Icons.edit_note_rounded,
+                label: 'JSON 编辑',
+                onTap: onInspect,
+              ),
+              if (canDelete)
+                _CardAction(
+                  icon: Icons.delete_outline_rounded,
+                  label: '删除',
+                  tooltip: '删除配置',
+                  iconOnly: true,
+                  onTap: onDelete,
+                  tone: mc.danger,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 配额进度条：圆角 7 细轨道，使用率超过 85% 转为警示色。
+class _QuotaBar extends StatelessWidget {
+  const _QuotaBar({required this.quota});
+
+  final SubscriptionQuota quota;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final over = quota.usageRatio > 0.85;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(7),
+      child: LinearProgressIndicator(
+        value: quota.usageRatio,
+        minHeight: 6,
+        backgroundColor: mc.surfaceRecessed,
+        valueColor: AlwaysStoppedAnimation<Color>(
+          over ? mc.warning : mc.accent,
+        ),
+      ),
+    );
+  }
+}
+
+/// 卡片底部文字操作：hover 时底色与描边一同提亮。
+class _CardAction extends StatefulWidget {
+  const _CardAction({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.tone,
+    this.filled = false,
+    this.busy = false,
+    this.iconOnly = false,
+    this.tooltip,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final Color? tone;
+  final bool filled;
+  final bool busy;
+  final bool iconOnly;
+  final String? tooltip;
+
+  @override
+  State<_CardAction> createState() => _CardActionState();
+}
+
+class _CardActionState extends State<_CardAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final tint = widget.tone ?? mc.inkSecondary;
+
+    if (widget.busy) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                valueColor: AlwaysStoppedAnimation<Color>(mc.accent),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              widget.label,
+              style: TextStyle(fontSize: 13, color: mc.inkMuted),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final Color bg;
+    final Color border;
+    if (widget.filled) {
+      bg = _hovered ? mc.accentEnd : mc.accent;
+      border = Colors.transparent;
+    } else {
+      bg = _hovered ? mc.surfaceHover : Colors.transparent;
+      border = _hovered ? mc.borderStrong : Colors.transparent;
+    }
+
+    final button = GestureDetector(
+      onTap: widget.onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: EdgeInsets.symmetric(
+          horizontal: widget.iconOnly ? 7 : 9,
+          vertical: 6,
+        ),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              widget.icon,
+              size: 15,
+              color: widget.filled ? Colors.white : tint,
+            ),
+            if (!widget.iconOnly) ...[
+              const SizedBox(width: 5),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: widget.filled ? Colors.white : tint,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: widget.iconOnly
+          ? Tooltip(
+              message: widget.tooltip ?? widget.label,
+              waitDuration: const Duration(milliseconds: 500),
+              child: button,
+            )
+          : button,
     );
   }
 }

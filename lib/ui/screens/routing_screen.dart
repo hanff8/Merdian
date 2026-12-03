@@ -4,6 +4,7 @@ import '../../core/config/dns_route_builder.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
 
 /// DNS 与路由的集中配置页。
 ///
@@ -25,6 +26,13 @@ class RoutingScreen extends StatefulWidget {
 
 class _RoutingScreenState extends State<RoutingScreen>
     with SingleTickerProviderStateMixin {
+  static const List<String> _tabLabels = [
+    'DNS 设置',
+    'DNS 规则',
+    '路由策略',
+    '路由规则',
+  ];
+
   late final TabController _tabController;
 
   @override
@@ -184,67 +192,27 @@ class _RoutingScreenState extends State<RoutingScreen>
 
   @override
   Widget build(BuildContext context) {
-    final mc = context.mc;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const Padding(
+          padding: EdgeInsets.fromLTRB(22, 22, 22, 0),
+          child: MerdianPageHeader(
+            title: 'DNS 与路由',
+            subtitle: '分别配置域名解析策略与出站路由规则，未命中的流量由各自的最终出口承接',
+          ),
+        ),
+        const SizedBox(height: 14),
         Padding(
-          padding: const EdgeInsets.fromLTRB(22, 18, 22, 0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'DNS 与路由',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  color: mc.inkPrimary,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                '分别配置域名解析策略与出站路由规则，未命中的流量由各自的最终出口承接',
-                style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
-              ),
-            ],
+          padding: const EdgeInsets.symmetric(horizontal: 22),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: _SegmentedTabBar(
+              controller: _tabController,
+              labels: _tabLabels,
+            ),
           ),
         ),
-        const SizedBox(height: 12),
-        Container(
-          margin: const EdgeInsets.symmetric(horizontal: 22),
-          decoration: BoxDecoration(
-            color: mc.surfaceRecessed,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(color: mc.border),
-          ),
-          child: TabBar(
-            controller: _tabController,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            dividerColor: Colors.transparent,
-            indicatorSize: TabBarIndicatorSize.tab,
-            indicator: BoxDecoration(
-              color: mc.surface,
-              borderRadius: BorderRadius.circular(7),
-              border: Border.all(color: mc.border),
-            ),
-            labelColor: mc.inkPrimary,
-            unselectedLabelColor: mc.inkSecondary,
-            labelStyle: const TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-            unselectedLabelStyle: const TextStyle(fontSize: 13),
-            padding: const EdgeInsets.all(4),
-            tabs: const [
-              Tab(text: 'DNS 设置'),
-              Tab(text: 'DNS 规则'),
-              Tab(text: '路由策略'),
-              Tab(text: '路由规则'),
-            ],
-          ),
-        ),
-        const SizedBox(height: 4),
         Expanded(
           child: TabBarView(
             controller: _tabController,
@@ -273,32 +241,22 @@ class _RoutingScreenState extends State<RoutingScreen>
         _SectionCard(
           title: 'DNS 解析总控',
           children: [
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('启用自定义 DNS', style: TextStyle(fontSize: 13.5)),
-              subtitle: Text(
-                '关闭后仅使用系统默认解析，不应用下方任何 DNS 规则',
-                style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-              ),
+            _ToggleRow(
+              title: '启用自定义 DNS',
+              subtitle: '关闭后仅使用系统默认解析，不应用下方任何 DNS 规则',
               value: s.dnsEnabled,
-              onChanged: (v) =>
-                  _persist(s.copyWith(dnsEnabled: v)),
+              onChanged: (v) => _persist(s.copyWith(dnsEnabled: v)),
             ),
-            Divider(height: 4, color: mc.border),
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text('独立 DNS 缓存', style: TextStyle(fontSize: 13.5)),
-              subtitle: Text(
-                '为不同解析路径维护独立缓存，避免本地与远程结果相互污染',
-                style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-              ),
+            const SizedBox(height: 10),
+            _ToggleRow(
+              title: '独立 DNS 缓存',
+              subtitle: '为不同解析路径维护独立缓存，避免本地与远程结果相互污染',
               value: s.dnsIndependentCache,
-              onChanged: (v) =>
-                  _persist(s.copyWith(dnsIndependentCache: v)),
+              onChanged: (v) => _persist(s.copyWith(dnsIndependentCache: v)),
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         _SectionCard(
           title: '最终 DNS 与服务器',
           children: [
@@ -310,7 +268,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                 color: mc.inkPrimary,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             DropdownButtonFormField<String>(
               initialValue: _dnsFinalOrDefault(s.dnsFinal),
               decoration: const InputDecoration(labelText: '最终 DNS 出口'),
@@ -321,7 +279,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                 if (v != null) _persist(s.copyWith(dnsFinal: v));
               },
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
             _ReadOnlyField(
               label: '远程代理 DNS',
               value: s.remoteDns,
@@ -331,10 +289,10 @@ class _RoutingScreenState extends State<RoutingScreen>
               label: '国内直连 DNS',
               value: s.directDns,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
               '远程 / 直连 DNS 服务器地址在「核心设置 · DNS 解析与连通性探测」中修改。',
-              style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+              style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
             ),
           ],
         ),
@@ -367,7 +325,7 @@ class _RoutingScreenState extends State<RoutingScreen>
           onRestore: _restoreDefaultDnsRules,
           addLabel: '新增 DNS 规则',
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         if (rules.isEmpty)
           _EmptyHint(text: '尚无 DNS 规则，可新增或恢复默认规则。')
         else
@@ -384,7 +342,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                   i == rules.length - 1 ? null : () => _moveDnsRule(i, i + 1),
               accentColor: mc.accent,
             ),
-            const SizedBox(height: 10),
+            if (i != rules.length - 1) const SizedBox(height: 12),
           ],
       ],
     );
@@ -428,7 +386,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                 color: mc.inkPrimary,
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             DropdownButtonFormField<String>(
               initialValue: _routeFinalOrDefault(s.routeFinal),
               decoration: const InputDecoration(labelText: '最终出站'),
@@ -446,20 +404,13 @@ class _RoutingScreenState extends State<RoutingScreen>
             ),
           ],
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         _SectionCard(
           title: '接口探测',
           children: [
-            SwitchListTile.adaptive(
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                '自动探测出口网络接口',
-                style: TextStyle(fontSize: 13.5),
-              ),
-              subtitle: Text(
-                '自动绑定默认网卡，避免多网卡环境下流量从错误接口发出',
-                style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-              ),
+            _ToggleRow(
+              title: '自动探测出口网络接口',
+              subtitle: '自动绑定默认网卡，避免多网卡环境下流量从错误接口发出',
               value: s.routeAutoDetectInterface,
               onChanged: (v) =>
                   _persist(s.copyWith(routeAutoDetectInterface: v)),
@@ -505,7 +456,7 @@ class _RoutingScreenState extends State<RoutingScreen>
           onRestore: _restoreDefaultRouteRules,
           addLabel: '新增路由规则',
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         if (rules.isEmpty)
           _EmptyHint(text: '尚无路由规则，可新增或恢复默认规则。')
         else
@@ -523,7 +474,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                   : () => _moveRouteRule(i, i + 1),
               accentColor: mc.signalUp,
             ),
-            const SizedBox(height: 10),
+            if (i != rules.length - 1) const SizedBox(height: 12),
           ],
       ],
     );
@@ -587,7 +538,14 @@ class _RoutingScreenState extends State<RoutingScreen>
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             return AlertDialog(
-              title: Text(title, style: const TextStyle(fontSize: 15)),
+              title: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: ctx.mc.inkPrimary,
+                ),
+              ),
               content: SizedBox(
                 width: 440,
                 child: SingleChildScrollView(
@@ -649,7 +607,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                             ChoiceChip(
                               label: Text(
                                 a.label,
-                                style: const TextStyle(fontSize: 12.5),
+                                style: const TextStyle(fontSize: 13),
                               ),
                               selected: action == a,
                               onSelected: (_) =>
@@ -660,7 +618,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                       const SizedBox(height: 4),
                       Text(
                         '留空的条件不参与匹配；全部留空表示匹配所有域名。',
-                        style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+                        style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
                       ),
                     ],
                   ),
@@ -726,7 +684,14 @@ class _RoutingScreenState extends State<RoutingScreen>
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             return AlertDialog(
-              title: Text(title, style: const TextStyle(fontSize: 15)),
+              title: Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: ctx.mc.inkPrimary,
+                ),
+              ),
               content: SizedBox(
                 width: 460,
                 child: SingleChildScrollView(
@@ -794,7 +759,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                             ChoiceChip(
                               label: Text(
                                 _routeActionLabel(a),
-                                style: const TextStyle(fontSize: 12.5),
+                                style: const TextStyle(fontSize: 13),
                               ),
                               selected: action == a,
                               onSelected: (_) =>
@@ -805,7 +770,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                       const SizedBox(height: 4),
                       Text(
                         '留空的条件不参与匹配；全部留空表示匹配所有流量。',
-                        style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+                        style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
                       ),
                     ],
                   ),
@@ -859,6 +824,102 @@ class _RoutingScreenState extends State<RoutingScreen>
 // 共用小组件
 // -----------------------------------------------------------------------------
 
+/// 紧凑分段控件：与首页工具栏保持一致的圆角与密度，仅做视觉分页。
+class _SegmentedTabBar extends StatefulWidget {
+  const _SegmentedTabBar({required this.controller, required this.labels});
+
+  final TabController controller;
+  final List<String> labels;
+
+  @override
+  State<_SegmentedTabBar> createState() => _SegmentedTabBarState();
+}
+
+class _SegmentedTabBarState extends State<_SegmentedTabBar> {
+  int? _hovered;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.border),
+      ),
+      child: AnimatedBuilder(
+        animation: widget.controller,
+        builder: (context, _) {
+          final active = widget.controller.index;
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < widget.labels.length; i++) ...[
+                if (i > 0) const SizedBox(width: 3),
+                _tab(mc, i, i == active),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _tab(MerdianColors mc, int index, bool selected) {
+    final hovered = _hovered == index;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = index),
+        onExit: (_) {
+          if (_hovered == index) setState(() => _hovered = null);
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => widget.controller.animateTo(index),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 13),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected
+                  ? mc.surface
+                  : hovered
+                      ? mc.surfaceHover
+                      : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+              border: Border.all(
+                color: selected ? mc.border : Colors.transparent,
+              ),
+              boxShadow: selected
+                  ? [
+                      BoxShadow(
+                        color: mc.cardShadow,
+                        blurRadius: 5,
+                        offset: const Offset(0, 1),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              widget.labels[index],
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                color: selected || hovered ? mc.inkPrimary : mc.inkSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SectionCard extends StatelessWidget {
   const _SectionCard({required this.title, required this.children});
 
@@ -867,29 +928,72 @@ class _SectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mc = context.mc;
-    return Container(
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: mc.border),
-      ),
-      padding: const EdgeInsets.all(18),
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: mc.inkPrimary,
-            ),
-          ),
-          const SizedBox(height: 14),
+          MerdianSectionHeader(title: title),
+          const SizedBox(height: 10),
           ...children,
         ],
       ),
+    );
+  }
+}
+
+/// 统一设置行：左侧标题与说明，右侧开关对齐到卡片右缘。
+class _ToggleRow extends StatelessWidget {
+  const _ToggleRow({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: mc.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.5,
+                  color: mc.inkSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 14),
+        Switch.adaptive(
+          value: value,
+          activeTrackColor: mc.accent,
+          onChanged: onChanged,
+        ),
+      ],
     );
   }
 }
@@ -906,8 +1010,15 @@ class _ReadOnlyField extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: TextStyle(fontSize: 12, color: mc.inkSecondary)),
-        const SizedBox(height: 3),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+            color: mc.inkSecondary,
+          ),
+        ),
+        const SizedBox(height: 5),
         Container(
           width: double.infinity,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -918,6 +1029,8 @@ class _ReadOnlyField extends StatelessWidget {
           ),
           child: Text(
             value.isEmpty ? '—' : value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
           ),
         ),
@@ -942,27 +1055,42 @@ class _RulesToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    return Row(
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Text(
-          '共 $count 条规则',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w600,
-            color: mc.inkSecondary,
-          ),
+        MerdianPill(
+          icon: Icons.format_list_bulleted_rounded,
+          text: '共 $count 条规则',
+          fg: mc.inkSecondary,
+          mono: false,
         ),
-        const Spacer(),
-        OutlinedButton.icon(
-          onPressed: onRestore,
-          icon: const Icon(Icons.restore_rounded, size: 16),
-          label: const Text('恢复默认'),
-        ),
-        const SizedBox(width: 10),
-        FilledButton.icon(
-          onPressed: onAdd,
-          icon: const Icon(Icons.add_rounded, size: 17),
-          label: Text(addLabel),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              onPressed: onRestore,
+              icon: const Icon(Icons.restore_rounded, size: 15),
+              label: const Text('恢复默认', style: TextStyle(fontSize: 13)),
+              style: OutlinedButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(0, 32),
+              ),
+            ),
+            FilledButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add_rounded, size: 16),
+              label: Text(addLabel, style: const TextStyle(fontSize: 13)),
+              style: FilledButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                minimumSize: const Size(0, 32),
+              ),
+            ),
+          ],
         ),
       ],
     );
@@ -976,19 +1104,12 @@ class _EmptyHint extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final mc = context.mc;
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 40, horizontal: 18),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: mc.border),
-      ),
-      child: Text(
-        text,
-        textAlign: TextAlign.center,
-        style: TextStyle(fontSize: 13, color: mc.inkMuted),
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.all(16),
+      child: MerdianEmptyState(
+        icon: Icons.alt_route_rounded,
+        title: text,
       ),
     );
   }
@@ -1020,79 +1141,172 @@ class _RuleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    return Container(
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: mc.border),
-      ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
+    final parts = subtitle.split(' → ');
+    final criteria = parts.first;
+    final target = parts.length > 1 ? parts.sublist(1).join(' → ') : null;
+
+    final tint = enabled ? accentColor : mc.inkMuted;
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
       child: Row(
         children: [
-          Switch.adaptive(
-            value: enabled,
-            activeTrackColor: accentColor,
-            onChanged: onToggle,
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: enabled
+                  ? accentColor.withValues(alpha: 0.12)
+                  : mc.surfaceRecessed,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: enabled
+                    ? accentColor.withValues(alpha: 0.26)
+                    : mc.borderSubtle,
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Icon(Icons.alt_route_rounded, size: 16, color: tint),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: mc.inkPrimary,
-                  ),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: enabled ? mc.inkPrimary : mc.inkSecondary,
+                        ),
+                      ),
+                    ),
+                    if (target != null) ...[
+                      const SizedBox(width: 8),
+                      MerdianPill(
+                        text: target,
+                        fg: tint,
+                        bg: enabled
+                            ? accentColor.withValues(alpha: 0.12)
+                            : mc.surfaceRecessed,
+                        borderColor: enabled
+                            ? accentColor.withValues(alpha: 0.3)
+                            : mc.borderSubtle,
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 3),
+                const SizedBox(height: 4),
                 Text(
-                  subtitle,
+                  criteria,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: MerdianTheme.mono(
                     size: 11.5,
-                    color: mc.inkSecondary,
+                    color: enabled ? mc.inkSecondary : mc.inkMuted,
                   ),
                 ),
               ],
             ),
           ),
-          IconButton(
+          const SizedBox(width: 8),
+          Switch.adaptive(
+            value: enabled,
+            activeTrackColor: accentColor,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            onChanged: onToggle,
+          ),
+          const SizedBox(width: 6),
+          _RuleIconButton(
             tooltip: '上移',
-            visualDensity: VisualDensity.compact,
+            icon: Icons.keyboard_arrow_up_rounded,
             onPressed: onMoveUp,
-            icon: Icon(
-              Icons.keyboard_arrow_up_rounded,
-              size: 19,
-              color: onMoveUp == null ? mc.inkMuted.withValues(alpha: 0.4) : mc.inkSecondary,
-            ),
           ),
-          IconButton(
+          _RuleIconButton(
             tooltip: '下移',
-            visualDensity: VisualDensity.compact,
+            icon: Icons.keyboard_arrow_down_rounded,
             onPressed: onMoveDown,
-            icon: Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 19,
-              color: onMoveDown == null
-                  ? mc.inkMuted.withValues(alpha: 0.4)
-                  : mc.inkSecondary,
-            ),
           ),
-          IconButton(
+          const SizedBox(width: 5),
+          Container(width: 1, height: 15, color: mc.borderSubtle),
+          const SizedBox(width: 3),
+          _RuleIconButton(
             tooltip: '编辑',
-            visualDensity: VisualDensity.compact,
+            icon: Icons.edit_outlined,
             onPressed: onEdit,
-            icon: Icon(Icons.edit_outlined, size: 18, color: mc.inkSecondary),
           ),
-          IconButton(
+          _RuleIconButton(
             tooltip: '删除',
-            visualDensity: VisualDensity.compact,
+            icon: Icons.delete_outline_rounded,
             onPressed: onDelete,
-            icon: Icon(Icons.delete_outline_rounded, size: 18, color: mc.danger),
+            tone: mc.danger,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 规则卡片行内操作按钮：统一尺寸、悬停底色与点击手势。
+class _RuleIconButton extends StatefulWidget {
+  const _RuleIconButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.tone,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback? onPressed;
+  final Color? tone;
+
+  @override
+  State<_RuleIconButton> createState() => _RuleIconButtonState();
+}
+
+class _RuleIconButtonState extends State<_RuleIconButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final enabled = widget.onPressed != null;
+    final baseColor = widget.tone ?? mc.inkSecondary;
+    final color = enabled
+        ? (_hovered ? (widget.tone ?? mc.inkPrimary) : baseColor)
+        : mc.inkMuted.withValues(alpha: 0.4);
+
+    return Tooltip(
+      message: widget.tooltip,
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onPressed,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 120),
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: enabled && _hovered
+                  ? (widget.tone ?? mc.inkSecondary).withValues(alpha: 0.12)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(7),
+            ),
+            alignment: Alignment.center,
+            child: Icon(widget.icon, size: 18, color: color),
+          ),
+        ),
       ),
     );
   }

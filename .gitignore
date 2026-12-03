@@ -63,3 +63,12 @@ app.*.map.json
 
 # Sub-Store runtime data (local test)
 /tool/substore/ssdata/
+# Sub-Store 运行时生成的本地缓存/配置，非源码
+/sub-store.json
+/root.json
+
+# Alma 会话快照
+.alma-snapshots
+
+# UI 方案对比用的临时导出
+/.mockups/

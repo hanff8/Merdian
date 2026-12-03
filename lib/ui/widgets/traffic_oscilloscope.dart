@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/models/telemetry_snapshot.dart';
 import '../theme/merdian_theme.dart';
+import 'merdian_components.dart';
 
 class TrafficOscilloscope extends StatelessWidget {
   const TrafficOscilloscope({
@@ -53,73 +54,80 @@ class TrafficOscilloscope extends StatelessWidget {
     final mc = context.mc;
     final ceilingBps = _computeCeilingBps();
 
-    return Container(
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: mc.border),
+    final metricTiles = [
+      _MetricReadoutTile(
+        label: '实时下行',
+        value: formatBytes(currentDownBps, perSecond: true),
+        accentColor: mc.accent,
+        dotColor: mc.accent,
       ),
+      _MetricReadoutTile(
+        label: '实时上行',
+        value: formatBytes(currentUpBps, perSecond: true),
+        accentColor: mc.signalUp,
+        dotColor: mc.signalUp,
+      ),
+      _MetricReadoutTile(
+        label: '累计接收',
+        value: formatBytes(totalDownBytes),
+      ),
+      _MetricReadoutTile(
+        label: '累计发送',
+        value: formatBytes(totalUpBytes),
+      ),
+      _MetricReadoutTile(
+        label: '并发连接',
+        value: '$activeConnectionsCount',
+      ),
+    ];
+
+    return MerdianCard(
       padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Text(
-                '实时吞吐示波器',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: mc.inkPrimary,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Text(
-                '60s 采样窗口',
-                style: MerdianTheme.mono(size: 11, color: mc.inkMuted),
-              ),
-              const Spacer(),
-              _TraceLegendDot(color: mc.accent, label: '下行'),
-              const SizedBox(width: 12),
-              _TraceLegendDot(color: mc.signalUp, label: '上行'),
-            ],
+          MerdianSectionHeader(
+            icon: Icons.show_chart_rounded,
+            iconColor: mc.accent,
+            title: '实时吞吐示波器',
+            badge: const MerdianPill(text: '60s 采样窗口'),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _TraceLegendDot(color: mc.accent, label: '下行'),
+                const SizedBox(width: 12),
+                _TraceLegendDot(color: mc.signalUp, label: '上行'),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
-          Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            children: [
-              _MetricReadoutTile(
-                label: '实时下行',
-                value: formatBytes(currentDownBps, perSecond: true),
-                accentColor: mc.accent,
-              ),
-              _MetricReadoutTile(
-                label: '实时上行',
-                value: formatBytes(currentUpBps, perSecond: true),
-                accentColor: mc.signalUp,
-              ),
-              _MetricReadoutTile(
-                label: '累计接收',
-                value: formatBytes(totalDownBytes),
-              ),
-              _MetricReadoutTile(
-                label: '累计发送',
-                value: formatBytes(totalUpBytes),
-              ),
-              _MetricReadoutTile(
-                label: '并发连接',
-                value: '$activeConnectionsCount',
-              ),
-            ],
+          LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth >= 500) {
+                return Row(
+                  children: [
+                    for (var i = 0; i < metricTiles.length; i++) ...[
+                      Expanded(child: metricTiles[i]),
+                      if (i != metricTiles.length - 1)
+                        const SizedBox(width: 10),
+                    ],
+                  ],
+                );
+              }
+              return Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: metricTiles,
+              );
+            },
           ),
           const SizedBox(height: 16),
           Container(
-            height: 176,
+            height: 210,
             decoration: BoxDecoration(
               color: mc.surfaceRecessed,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: mc.border),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: mc.borderSubtle),
             ),
             padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
             child: Stack(
@@ -138,31 +146,48 @@ class TrafficOscilloscope extends StatelessWidget {
                 Positioned(
                   right: 4,
                   top: 2,
-                  child: Text(
-                    formatBytes(ceilingBps, perSecond: true),
-                    style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
+                  child: _ScaleLabelPill(
+                    text: formatBytes(ceilingBps, perSecond: true),
                   ),
                 ),
                 Positioned(
                   right: 4,
-                  top: 76,
-                  child: Text(
-                    formatBytes(ceilingBps ~/ 2, perSecond: true),
-                    style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
+                  top: 91,
+                  child: _ScaleLabelPill(
+                    text: formatBytes(ceilingBps ~/ 2, perSecond: true),
                   ),
                 ),
-                Positioned(
+                const Positioned(
                   right: 4,
                   bottom: 2,
-                  child: Text(
-                    '0 B/s',
-                    style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
-                  ),
+                  child: _ScaleLabelPill(text: '0 B/s'),
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ScaleLabelPill extends StatelessWidget {
+  const _ScaleLabelPill({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: mc.surface.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        text,
+        style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
       ),
     );
   }
@@ -185,13 +210,17 @@ class _TraceLegendDot extends StatelessWidget {
           height: 8,
           decoration: BoxDecoration(
             color: color,
-            borderRadius: BorderRadius.circular(2),
+            borderRadius: BorderRadius.circular(2.5),
           ),
         ),
         const SizedBox(width: 5),
         Text(
           label,
-          style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            color: mc.inkSecondary,
+          ),
         ),
       ],
     );
@@ -203,34 +232,58 @@ class _MetricReadoutTile extends StatelessWidget {
     required this.label,
     required this.value,
     this.accentColor,
+    this.dotColor,
   });
 
   final String label;
   final String value;
   final Color? accentColor;
+  final Color? dotColor;
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
     return Container(
-      constraints: const BoxConstraints(minWidth: 108),
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      constraints: const BoxConstraints(minWidth: 96),
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
         color: mc.surfaceRecessed,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: mc.border),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.borderSubtle),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: 11, color: mc.inkMuted),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (dotColor != null) ...[
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: mc.inkMuted),
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text(
             value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: MerdianTheme.mono(
               size: 13.5,
               weight: FontWeight.w600,
@@ -260,20 +313,23 @@ class _OscilloscopePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final gridPaint = Paint()
-      ..color = gridColor.withValues(alpha: 0.65)
+    final hGridPaint = Paint()
+      ..color = gridColor.withValues(alpha: 0.42)
+      ..strokeWidth = 0.8;
+    final vGridPaint = Paint()
+      ..color = gridColor.withValues(alpha: 0.26)
       ..strokeWidth = 0.8;
 
     // 4 horizontal reticle lines
     for (var i = 1; i < 4; i++) {
       final y = size.height * (i / 4.0);
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), hGridPaint);
     }
 
     // 6 vertical 10-second reticle lines
     for (var i = 1; i < 6; i++) {
       final x = size.width * (i / 6.0);
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), vGridPaint);
     }
 
     if (samples.length < 2 || ceilingBps <= 0) return;
@@ -283,14 +339,14 @@ class _OscilloscopePainter extends CustomPainter {
       size: size,
       values: samples.map((s) => s.downlinkBps).toList(),
       strokeColor: downColor,
-      fillAlphaTop: 0.22,
+      fillAlphaTop: 0.26,
     );
     _drawTrace(
       canvas: canvas,
       size: size,
       values: samples.map((s) => s.uplinkBps).toList(),
       strokeColor: upColor,
-      fillAlphaTop: 0.12,
+      fillAlphaTop: 0.16,
     );
   }
 
@@ -303,24 +359,30 @@ class _OscilloscopePainter extends CustomPainter {
   }) {
     final count = values.length;
     final dx = size.width / (count - 1);
-    final linePath = Path();
-    final fillPath = Path();
-
+    final points = <Offset>[];
     for (var i = 0; i < count; i++) {
       final x = i * dx;
       final normalized = math.min(1.0, math.max(0.0, values[i] / ceilingBps));
       final y = size.height - (normalized * (size.height - 6)) - 2;
-      if (i == 0) {
-        linePath.moveTo(x, y);
-        fillPath.moveTo(x, size.height);
-        fillPath.lineTo(x, y);
-      } else {
-        linePath.lineTo(x, y);
-        fillPath.lineTo(x, y);
-      }
+      points.add(Offset(x, y));
     }
-    fillPath.lineTo(size.width, size.height);
-    fillPath.close();
+
+    final linePath = Path()..moveTo(points.first.dx, points.first.dy);
+    final fillPath = Path()
+      ..moveTo(points.first.dx, size.height)
+      ..lineTo(points.first.dx, points.first.dy);
+
+    for (var i = 0; i < points.length - 1; i++) {
+      final p0 = points[i];
+      final p1 = points[i + 1];
+      final midX = (p0.dx + p1.dx) / 2;
+      linePath.cubicTo(midX, p0.dy, midX, p1.dy, p1.dx, p1.dy);
+      fillPath.cubicTo(midX, p0.dy, midX, p1.dy, p1.dx, p1.dy);
+    }
+
+    fillPath
+      ..lineTo(size.width, size.height)
+      ..close();
 
     final fillPaint = Paint()
       ..shader = LinearGradient(
@@ -335,12 +397,28 @@ class _OscilloscopePainter extends CustomPainter {
 
     final strokePaint = Paint()
       ..color = strokeColor
-      ..strokeWidth = 1.8
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round
       ..style = PaintingStyle.stroke;
 
     canvas.drawPath(fillPath, fillPaint);
     canvas.drawPath(linePath, strokePaint);
+
+    // Live endpoint beacon when throughput is active
+    if (values.last > 0) {
+      final last = points.last;
+      canvas.drawCircle(
+        last,
+        5.0,
+        Paint()..color = strokeColor.withValues(alpha: 0.25),
+      );
+      canvas.drawCircle(
+        last,
+        2.6,
+        Paint()..color = strokeColor,
+      );
+    }
   }
 
   @override

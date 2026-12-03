@@ -8,15 +8,14 @@ import 'package:webview_windows/webview_windows.dart';
 import '../../core/substore/substore_service.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
+import '../widgets/port_conflict_dialog.dart';
 
-/// Sub-Store 内嵌控制台界面（方案A：Sub-Store 前后端整体内嵌进 Merdian）。
+/// Sub-Store 内嵌控制台界面。
 ///
-/// 本页通过 WebviewController 内嵌本地 Sub-Store 服务的 Web UI
-/// （SubStoreService.baseUrl），并在顶部工具栏提供启动/停止/重启、
-/// 端口显示、状态徽章与“在浏览器打开”入口，下方是进程日志控制台。
-///
-/// 本页仅读取 AppController 暴露的 substore 与
-/// startSubstore/stopSubstore/restartSubstore，不改动任何核心状态。
+/// 采用「工作台 / 服务与日志」双视图分离布局：
+/// - 「工作台」独占主画布渲染官方 Sub-Store 前端 UI，顶部仅保留单行紧凑控制栏；
+/// - 「服务与日志」集中承载启停控制、端口与路径信息以及全高进程日志终端。
 class SubStoreScreen extends StatefulWidget {
   const SubStoreScreen({super.key, required this.controller});
 
@@ -25,6 +24,8 @@ class SubStoreScreen extends StatefulWidget {
   @override
   State<SubStoreScreen> createState() => _SubStoreScreenState();
 }
+
+enum _SubStoreMenuAction { restart, stop, settings, viewLogs }
 
 class _SubStoreScreenState extends State<SubStoreScreen> {
   SubStoreService get _service => widget.controller.substore;
@@ -35,8 +36,9 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
   List<String> _logs = const <String>[];
 
   bool _busy = false;
+  int _activeTab = 0; // 0 = 工作台 (WebView), 1 = 服务与日志
 
-  // WebView 状态：仅在 running 且 baseUrl 可用时创建，避免白屏。
+  // WebView 状态：仅在 running 且 frontendUrl 可用时创建，避免白屏。
   WebviewController? _webview;
   bool _webviewInitialized = false;
   bool _webviewEnvironmentReady = false;
@@ -58,7 +60,7 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
     _logSub = _service.logStream.listen((lines) {
       if (!mounted) return;
       setState(() => _logs = lines);
-      _scrollLogsToEnd();
+      if (_activeTab == 1) _scrollLogsToEnd();
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncWebview());
   }
@@ -90,7 +92,7 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
   /// 根据当前状态创建或销毁 WebView，避免在未就绪时渲染白屏。
   Future<void> _syncWebview() async {
     if (!mounted) return;
-    final url = _service.baseUrl;
+    final url = _service.frontendUrl;
     if (_status == SubStoreStatus.running) {
       if (_webview == null) {
         await _createWebview(url);
@@ -105,7 +107,6 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
         }
       }
     } else {
-      // 非 running 状态销毁 WebView，回到空状态 / 占位。
       if (_webview != null) {
         final wv = _webview;
         _webview = null;
@@ -170,14 +171,59 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
     }
   }
 
-  Future<void> _start() => _run(widget.controller.startSubstore);
+  /// 启动前探测目标端口；如被占用则弹窗交由用户决定是否终止占用进程。
+  /// 返回 `true` 表示端口已就绪可继续启动，`false` 表示取消或失败。
+  Future<bool> _ensurePortAvailableBeforeStart() async {
+    final occupant = await _service.checkPortConflict();
+    if (occupant == null) return true;
+    if (!mounted) return false;
+
+    final choice = await showPortConflictDialog(
+      context,
+      occupant: occupant,
+      serviceName: 'Sub-Store',
+      allowChangePort: true,
+    );
+    if (!mounted) return false;
+
+    switch (choice) {
+      case PortConflictChoice.cancel:
+        return false;
+      case PortConflictChoice.changePort:
+        unawaited(_openSettings());
+        return false;
+      case PortConflictChoice.killAndStart:
+        final freed = await _service.killPortOccupant(occupant);
+        if (!freed && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '无法终止占用端口 ${occupant.port} 的进程（可能需要以管理员权限运行）',
+              ),
+            ),
+          );
+        }
+        return freed;
+    }
+  }
+
+  Future<void> _start() => _run(() async {
+        final ready = await _ensurePortAvailableBeforeStart();
+        if (!ready) return;
+        await widget.controller.startSubstore();
+      });
 
   Future<void> _stop() => _run(widget.controller.stopSubstore);
 
-  Future<void> _restart() => _run(widget.controller.restartSubstore);
+  Future<void> _restart() => _run(() async {
+        await widget.controller.stopSubstore();
+        final ready = await _ensurePortAvailableBeforeStart();
+        if (!ready) return;
+        await widget.controller.startSubstore();
+      });
 
   Future<void> _openInBrowser() async {
-    final url = _service.baseUrl;
+    final url = _service.frontendUrl;
     try {
       if (Platform.isWindows) {
         await Process.start('cmd', <String>['/c', 'start', '', url]);
@@ -192,6 +238,36 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
         SnackBar(content: Text('无法打开浏览器：$e')),
       );
     }
+  }
+
+  Future<void> _reloadWebview() async {
+    final wv = _webview;
+    if (wv == null) return;
+    try {
+      await wv.reload();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('刷新页面失败：$e')),
+      );
+    }
+  }
+
+  Future<void> _copyLogs() async {
+    if (_logs.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: _logs.join('\n')));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已复制 Sub-Store 进程日志')),
+    );
+  }
+
+  Future<void> _copyBaseUrl() async {
+    await Clipboard.setData(ClipboardData(text: _service.baseUrl));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已复制 ${_service.baseUrl}')),
+    );
   }
 
   Future<void> _openSettings() async {
@@ -212,140 +288,155 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
         ));
   }
 
+  void _switchTab(int index) {
+    if (_activeTab == index) return;
+    setState(() => _activeTab = index);
+    if (index == 1) _scrollLogsToEnd();
+  }
+
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Semantics(
-          header: true,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 18, 22, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Sub-Store',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
-                    color: mc.inkPrimary,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '内嵌 Sub-Store 订阅管理面板，支持本地启动与日志查看',
-                  style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-                ),
-              ],
-            ),
+    return Padding(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildTopBar(mc),
+          const SizedBox(height: 14),
+          Expanded(
+            child: _activeTab == 0
+                ? _buildMainPanel(mc)
+                : _buildServiceAndLogsView(mc),
           ),
+        ],
+      ),
+    );
+  }
+
+  /// 单行紧凑工具条：页面标题 + 运行状态胶囊 + 视图切换 + 服务控制按钮。
+  Widget _buildTopBar(MerdianColors mc) {
+    final running = _status == SubStoreStatus.running;
+    final starting = _status == SubStoreStatus.starting;
+    final hasIssue = _status == SubStoreStatus.unhealthy ||
+        _status == SubStoreStatus.unavailable;
+
+    return MerdianPageHeader(
+      title: 'Sub-Store',
+      badge: _StatusBadge(
+        status: _status,
+        port: running ? _service.port : null,
+        onTap: () => _switchTab(1),
+      ),
+      actions: <Widget>[
+        _ViewTabSwitcher(
+          selectedIndex: _activeTab,
+          showLogAlertDot: hasIssue,
+          onSelect: _switchTab,
         ),
-        const SizedBox(height: 14),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22),
-          child: _buildToolbar(mc),
-        ),
-        const SizedBox(height: 14),
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 0, 22, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(flex: 3, child: _buildMainPanel(mc)),
-                const SizedBox(height: 12),
-                SizedBox(height: 190, child: _buildLogConsole(mc)),
-              ],
+        if (running) ...[
+          if (_activeTab == 0)
+            _CompactIconAction(
+              icon: Icons.refresh_rounded,
+              tooltip: '刷新页面',
+              onPressed:
+                  (_shouldShowWebview && _webview != null) ? _reloadWebview : null,
             ),
+          _CompactIconAction(
+            icon: Icons.open_in_new_rounded,
+            tooltip: '在浏览器打开',
+            onPressed: _openInBrowser,
           ),
-        ),
+          PopupMenuButton<_SubStoreMenuAction>(
+            tooltip: '服务操作',
+            onSelected: (action) {
+              switch (action) {
+                case _SubStoreMenuAction.restart:
+                  _restart();
+                case _SubStoreMenuAction.stop:
+                  _stop();
+                case _SubStoreMenuAction.settings:
+                  _openSettings();
+                case _SubStoreMenuAction.viewLogs:
+                  _switchTab(1);
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                value: _SubStoreMenuAction.restart,
+                enabled: !_busy,
+                child: const Row(
+                  children: [
+                    Icon(Icons.restart_alt_rounded, size: 16),
+                    SizedBox(width: 8),
+                    Text('重启服务', style: TextStyle(fontSize: 13)),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: _SubStoreMenuAction.stop,
+                enabled: !_busy,
+                child: Row(
+                  children: [
+                    Icon(Icons.stop_circle_outlined,
+                        size: 16, color: mc.danger),
+                    const SizedBox(width: 8),
+                    Text('停止服务',
+                        style: TextStyle(fontSize: 13, color: mc.danger)),
+                  ],
+                ),
+              ),
+              const PopupMenuDivider(),
+              const PopupMenuItem(
+                value: _SubStoreMenuAction.settings,
+                child: Row(
+                  children: [
+                    Icon(Icons.settings_outlined, size: 16),
+                    SizedBox(width: 8),
+                    Text('服务设置', style: TextStyle(fontSize: 13)),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: _SubStoreMenuAction.viewLogs,
+                child: Row(
+                  children: [
+                    Icon(Icons.terminal_rounded, size: 16),
+                    SizedBox(width: 8),
+                    Text('查看运行日志', style: TextStyle(fontSize: 13)),
+                  ],
+                ),
+              ),
+            ],
+            child: const _MenuTriggerBox(icon: Icons.more_horiz_rounded),
+          ),
+        ] else ...[
+          _ToolButton(
+            label: starting ? '启动中...' : '启动服务',
+            icon: Icons.play_arrow_rounded,
+            filled: true,
+            onPressed: (_busy || starting) ? null : _start,
+          ),
+          _CompactIconAction(
+            icon: Icons.settings_outlined,
+            tooltip: '服务设置',
+            onPressed: _openSettings,
+          ),
+        ],
       ],
     );
   }
 
-  Widget _buildToolbar(MerdianColors mc) {
-    final running = _status == SubStoreStatus.running;
-    final starting = _status == SubStoreStatus.starting;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: mc.border),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0A0F172A),
-            blurRadius: 12,
-            offset: Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          _StatusBadge(status: _status),
-          const SizedBox(width: 12),
-          _InfoPill(label: '端口', value: '${_service.port}', mc: mc),
-          const SizedBox(width: 8),
-          Flexible(
-            child: _InfoPill(
-              label: '地址',
-              value: _service.baseUrl,
-              mc: mc,
-              mono: true,
-            ),
-          ),
-          const Spacer(),
-          _ToolButton(
-            label: '启动',
-            icon: Icons.play_arrow_rounded,
-            filled: !running && !starting,
-            onPressed: (_busy || running || starting) ? null : _start,
-          ),
-          const SizedBox(width: 8),
-          _ToolButton(
-            label: '停止',
-            icon: Icons.stop_rounded,
-            onPressed: (_busy || !running) ? null : _stop,
-          ),
-          const SizedBox(width: 8),
-          _ToolButton(
-            label: '重启',
-            icon: Icons.refresh_rounded,
-            onPressed: (_busy || starting) ? null : _restart,
-          ),
-          const SizedBox(width: 8),
-          _ToolButton(
-            label: '在浏览器打开',
-            icon: Icons.open_in_new_rounded,
-            onPressed: running ? _openInBrowser : null,
-          ),
-          const SizedBox(width: 8),
-          _ToolButton(
-            label: '设置',
-            icon: Icons.settings_outlined,
-            onPressed: _openSettings,
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// Tab 0：全画布 Sub-Store 前端界面。
   Widget _buildMainPanel(MerdianColors mc) {
-    // 空状态：unavailable / stopped 且未运行。
     if (_status == SubStoreStatus.unavailable ||
         _status == SubStoreStatus.stopped) {
       return _buildEmptyState(mc);
     }
     if (_status == SubStoreStatus.starting) {
-      return Container(
-        decoration: BoxDecoration(
-          color: mc.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: mc.border),
-        ),
+      return MerdianCard(
+        radius: 12,
+        padding: EdgeInsets.zero,
         child: Center(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -366,37 +457,29 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
       );
     }
     if (_status == SubStoreStatus.unhealthy) {
-      return Container(
-        decoration: BoxDecoration(
-          color: mc.surface,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: mc.border),
-        ),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+      return MerdianCard(
+        radius: 12,
+        padding: EdgeInsets.zero,
+        child: MerdianEmptyState(
+          icon: Icons.warning_amber_rounded,
+          tone: mc.warning,
+          title: '服务已启动但健康检查失败',
+          subtitle: '可切换到「服务与日志」排查进程输出，或尝试重启服务',
+          action: Wrap(
+            spacing: 10,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
             children: [
-              Icon(Icons.warning_amber_rounded, size: 40, color: mc.warning),
-              const SizedBox(height: 12),
-              Text(
-                '服务已启动但健康检查失败',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: mc.inkPrimary,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '请查看下方日志，或尝试重启服务',
-                style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-              ),
-              const SizedBox(height: 16),
               _ToolButton(
                 label: '重启服务',
                 icon: Icons.refresh_rounded,
                 filled: true,
                 onPressed: _busy ? null : _restart,
+              ),
+              _ToolButton(
+                label: '查看日志',
+                icon: Icons.terminal_rounded,
+                onPressed: () => _switchTab(1),
               ),
             ],
           ),
@@ -409,34 +492,33 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
   Widget _buildWebviewPanel(MerdianColors mc) {
     Widget child;
     if (_webviewError != null) {
-      child = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline_rounded, size: 34, color: mc.danger),
-              const SizedBox(height: 10),
-              Text(
-                _webviewError!,
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
-              ),
-              const SizedBox(height: 14),
-              _ToolButton(
-                label: '重试',
-                icon: Icons.refresh_rounded,
-                onPressed: () {
-                  setState(() {
-                    _webview = null;
-                    _webviewInitialized = false;
-                    _loadedUrl = null;
-                  });
-                  _syncWebview();
-                },
-              ),
-            ],
-          ),
+      child = MerdianEmptyState(
+        icon: Icons.error_outline_rounded,
+        tone: mc.danger,
+        title: '无法加载内嵌页面',
+        subtitle: _webviewError!,
+        action: Wrap(
+          spacing: 10,
+          children: [
+            _ToolButton(
+              label: '重试',
+              icon: Icons.refresh_rounded,
+              filled: true,
+              onPressed: () {
+                setState(() {
+                  _webview = null;
+                  _webviewInitialized = false;
+                  _loadedUrl = null;
+                });
+                _syncWebview();
+              },
+            ),
+            _ToolButton(
+              label: '在浏览器打开',
+              icon: Icons.open_in_new_rounded,
+              onPressed: _openInBrowser,
+            ),
+          ],
         ),
       );
     } else if (_webview != null &&
@@ -456,20 +538,21 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
             const SizedBox(height: 12),
             Text(
               '正在加载 Sub-Store 界面…',
-              style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
+              style: TextStyle(fontSize: 13, color: mc.inkSecondary),
             ),
           ],
         ),
       );
     }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        decoration: BoxDecoration(
-          color: mc.surface,
-          border: Border.all(color: mc.border),
-          borderRadius: BorderRadius.circular(12),
-        ),
+    return Container(
+      decoration: BoxDecoration(
+        color: mc.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: mc.border),
+        boxShadow: MerdianTheme.cardShadowFor(mc),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(11),
         child: child,
       ),
     );
@@ -477,94 +560,145 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
 
   Widget _buildEmptyState(MerdianColors mc) {
     final unavailable = _status == SubStoreStatus.unavailable;
-    return Container(
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: mc.border),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0A0F172A),
-            blurRadius: 12,
-            offset: Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
-            padding: const EdgeInsets.all(28),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 60,
-                  height: 60,
-                  decoration: BoxDecoration(
-                    color: unavailable ? mc.dangerSoft : mc.accentSoft,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  alignment: Alignment.center,
-                  child: Icon(
-                    unavailable
-                        ? Icons.report_gmailerrorred_rounded
-                        : Icons.dns_outlined,
-                    size: 30,
-                    color: unavailable ? mc.danger : mc.accent,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Text(
-                  unavailable ? 'Sub-Store 运行时不可用' : 'Sub-Store 尚未运行',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: mc.inkPrimary,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  unavailable
-                      ? '未找到 Node 运行时。点击右上角「设置」指定 Node 可执行文件路径，或随包携带 substore/node.exe 与 substore.js。'
-                      : '服务当前处于停止状态。点击下方按钮启动内嵌的 Sub-Store 服务，即可在此面板管理订阅。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    height: 1.5,
-                    color: mc.inkSecondary,
-                  ),
-                ),
-                const SizedBox(height: 22),
-                _ToolButton(
-                  label: '启动服务',
-                  icon: Icons.play_arrow_rounded,
-                  filled: true,
-                  onPressed: _busy ? null : _start,
-                ),
-              ],
+    return MerdianCard(
+      radius: 12,
+      padding: EdgeInsets.zero,
+      child: MerdianEmptyState(
+        icon: unavailable
+            ? Icons.report_gmailerrorred_rounded
+            : Icons.dns_outlined,
+        tone: unavailable ? mc.danger : mc.accent,
+        title: unavailable ? 'Sub-Store 运行时不可用' : 'Sub-Store 尚未运行',
+        subtitle: unavailable
+            ? '未找到 Node 运行时或脚本。请打开「设置」指定 Node 可执行文件路径，或检查随包 substore 目录。'
+            : '启动本地 Sub-Store 服务后，将在此全屏加载官方订阅管理面板。',
+        action: Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            _ToolButton(
+              label: '启动服务',
+              icon: Icons.play_arrow_rounded,
+              filled: true,
+              onPressed: _busy ? null : _start,
             ),
-          ),
+            _ToolButton(
+              label: '服务设置',
+              icon: Icons.settings_outlined,
+              onPressed: _openSettings,
+            ),
+          ],
         ),
       ),
     );
   }
 
+  /// Tab 1：独立的服务控制与全高进程日志页。
+  Widget _buildServiceAndLogsView(MerdianColors mc) {
+    final running = _status == SubStoreStatus.running;
+    final starting = _status == SubStoreStatus.starting;
+    final s = widget.controller.settings;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MerdianCard(
+          radius: 12,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MerdianSectionHeader(
+                icon: Icons.dns_outlined,
+                iconColor: running ? mc.signalUp : mc.accent,
+                title: '本地托管服务',
+                badge: _StatusBadge(status: _status),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  _InfoPill(label: '端口', value: '${_service.port}', mc: mc),
+                  _CopyableInfoPill(
+                    label: '本地地址',
+                    value: _service.baseUrl,
+                    mono: true,
+                    onTap: _copyBaseUrl,
+                  ),
+                  _InfoPill(
+                    label: 'Node 运行时',
+                    value: s.substoreNodeBinary.isEmpty
+                        ? '自动探测（随包优先）'
+                        : s.substoreNodeBinary,
+                    mc: mc,
+                  ),
+                  _InfoPill(
+                    label: '数据目录',
+                    value: s.substoreDataDir.isEmpty
+                        ? '默认应用数据目录'
+                        : s.substoreDataDir,
+                    mc: mc,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Divider(height: 1, color: mc.borderSubtle),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _ToolButton(
+                    label: '启动',
+                    icon: Icons.play_arrow_rounded,
+                    filled: !running && !starting,
+                    onPressed: (_busy || running || starting) ? null : _start,
+                  ),
+                  _ToolButton(
+                    label: '停止',
+                    icon: Icons.stop_rounded,
+                    onPressed: (_busy || !running) ? null : _stop,
+                  ),
+                  _ToolButton(
+                    label: '重启',
+                    icon: Icons.refresh_rounded,
+                    onPressed: (_busy || starting) ? null : _restart,
+                  ),
+                  _ToolButton(
+                    label: '在浏览器打开',
+                    icon: Icons.open_in_new_rounded,
+                    onPressed: running ? _openInBrowser : null,
+                  ),
+                  _ToolButton(
+                    label: '参数设置',
+                    icon: Icons.settings_outlined,
+                    onPressed: _openSettings,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Expanded(child: _buildLogConsole(mc)),
+      ],
+    );
+  }
+
   Widget _buildLogConsole(MerdianColors mc) {
-    return Container(
-      decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: mc.border),
-      ),
+    return MerdianCard(
+      radius: 12,
+      padding: EdgeInsets.zero,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+            padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
             child: Row(
               children: [
-                Icon(Icons.terminal_rounded, size: 16, color: mc.inkSecondary),
+                Icon(Icons.terminal_rounded, size: 15, color: mc.inkSecondary),
                 const SizedBox(width: 8),
                 Text(
                   '进程日志',
@@ -575,28 +709,25 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 1,
-                  ),
-                  decoration: BoxDecoration(
-                    color: mc.surfaceRecessed,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    '${_logs.length}',
-                    style: MerdianTheme.mono(
-                      size: 10.5,
-                      weight: FontWeight.w600,
-                      color: mc.inkMuted,
-                    ),
+                MerdianPill(text: '${_logs.length} 行'),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: _logs.isEmpty ? null : _copyLogs,
+                  icon: const Icon(Icons.copy_rounded, size: 14),
+                  label: const Text('复制日志', style: TextStyle(fontSize: 11.5)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  '实时',
-                  style: MerdianTheme.mono(size: 10.5, color: mc.inkMuted),
+                const SizedBox(width: 4),
+                TextButton.icon(
+                  onPressed: _logs.isEmpty ? null : _scrollLogsToEnd,
+                  icon: const Icon(Icons.vertical_align_bottom_rounded,
+                      size: 15),
+                  label: const Text('底部', style: TextStyle(fontSize: 11.5)),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                 ),
               ],
             ),
@@ -607,19 +738,15 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
               decoration: BoxDecoration(
                 color: mc.surfaceRecessed,
                 borderRadius: const BorderRadius.vertical(
-                  bottom: Radius.circular(12),
+                  bottom: Radius.circular(11),
                 ),
               ),
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
               child: _logs.isEmpty
-                  ? Center(
-                      child: Text(
-                        '暂无日志输出',
-                        style: MerdianTheme.mono(
-                          size: 11.5,
-                          color: mc.inkMuted,
-                        ),
-                      ),
+                  ? const MerdianEmptyState(
+                      icon: Icons.terminal_rounded,
+                      title: '暂无进程日志输出',
+                      subtitle: '启动 Sub-Store 后将实时记录 stdout / stderr 输出',
                     )
                   : ListView.builder(
                       controller: _logScroll,
@@ -628,12 +755,19 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
                       itemBuilder: (context, index) {
                         final line = _logs[index];
                         final isErr = line.startsWith('[err]');
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 1.5),
-                          child: Text(
+                        return Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: index.isOdd
+                                ? mc.surface.withValues(alpha: 0.35)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(7),
+                          ),
+                          child: SelectableText(
                             line,
-                            softWrap: false,
-                            overflow: TextOverflow.ellipsis,
                             style: MerdianTheme.mono(
                               size: 11.5,
                               color: isErr ? mc.danger : mc.inkSecondary,
@@ -650,48 +784,268 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
   }
 }
 
-class _StatusBadge extends StatelessWidget {
-  const _StatusBadge({required this.status});
+class _ViewTabSwitcher extends StatelessWidget {
+  const _ViewTabSwitcher({
+    required this.selectedIndex,
+    required this.showLogAlertDot,
+    required this.onSelect,
+  });
 
-  final SubStoreStatus status;
+  final int selectedIndex;
+  final bool showLogAlertDot;
+  final ValueChanged<int> onSelect;
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    final (Color fg, Color bg, String label) = switch (status) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _TabPill(
+            icon: Icons.web_outlined,
+            label: '工作台',
+            selected: selectedIndex == 0,
+            onTap: () => onSelect(0),
+          ),
+          const SizedBox(width: 3),
+          _TabPill(
+            icon: Icons.terminal_rounded,
+            label: '服务与日志',
+            selected: selectedIndex == 1,
+            alertDot: showLogAlertDot,
+            onTap: () => onSelect(1),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TabPill extends StatefulWidget {
+  const _TabPill({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.alertDot = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final bool alertDot;
+  final VoidCallback onTap;
+
+  @override
+  State<_TabPill> createState() => _TabPillState();
+}
+
+class _TabPillState extends State<_TabPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final selected = widget.selected;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          height: 26,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: selected
+                ? mc.surface
+                : (_hovered ? mc.surfaceHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(
+              color: selected ? mc.border : Colors.transparent,
+            ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: mc.cardShadow,
+                      blurRadius: 5,
+                      offset: const Offset(0, 1),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                widget.icon,
+                size: 14,
+                color: selected ? mc.accent : mc.inkSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                widget.label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? mc.inkPrimary : mc.inkSecondary,
+                ),
+              ),
+              if (widget.alertDot) ...[
+                const SizedBox(width: 5),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: mc.warning,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactIconAction extends StatefulWidget {
+  const _CompactIconAction({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_CompactIconAction> createState() => _CompactIconActionState();
+}
+
+class _CompactIconActionState extends State<_CompactIconAction> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final enabled = widget.onPressed != null;
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor:
+            enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: widget.onPressed,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 120),
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: _hovered && enabled ? mc.surfaceHover : mc.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: _hovered && enabled ? mc.borderStrong : mc.border,
+                ),
+              ),
+              child: Icon(
+                widget.icon,
+                size: 16,
+                color: enabled
+                    ? (_hovered ? mc.inkPrimary : mc.inkSecondary)
+                    : mc.inkMuted,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBadge extends StatefulWidget {
+  const _StatusBadge({
+    required this.status,
+    this.port,
+    this.onTap,
+  });
+
+  final SubStoreStatus status;
+  final int? port;
+  final VoidCallback? onTap;
+
+  @override
+  State<_StatusBadge> createState() => _StatusBadgeState();
+}
+
+class _StatusBadgeState extends State<_StatusBadge> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final (Color fg, Color bg, String label) = switch (widget.status) {
       SubStoreStatus.running => (mc.signalUp, mc.signalUpSoft, '运行中'),
       SubStoreStatus.starting => (mc.warning, mc.warningSoft, '启动中'),
       SubStoreStatus.unhealthy => (mc.warning, mc.warningSoft, '异常'),
       SubStoreStatus.stopped => (mc.inkMuted, mc.surfaceRecessed, '已停止'),
       SubStoreStatus.unavailable => (mc.danger, mc.dangerSoft, '不可用'),
     };
-    return Container(
-      height: 30,
-      padding: const EdgeInsets.symmetric(horizontal: 11),
+    final interactive = widget.onTap != null;
+    final content = AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 9),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: fg.withValues(alpha: 0.35)),
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(
+          color: fg.withValues(alpha: _hovered && interactive ? 0.6 : 0.35),
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 8,
-            height: 8,
+            width: 7,
+            height: 7,
             decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
           ),
-          const SizedBox(width: 7),
+          const SizedBox(width: 6),
           Text(
-            label,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
+            widget.port != null ? '$label · :${widget.port}' : label,
+            style: MerdianTheme.mono(
+              size: 11,
+              weight: FontWeight.w600,
               color: fg,
             ),
           ),
         ],
       ),
+    );
+    if (!interactive) return content;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(onTap: widget.onTap, child: content),
     );
   }
 }
@@ -702,47 +1056,153 @@ class _InfoPill extends StatelessWidget {
     required this.value,
     required this.mc,
     this.mono = false,
+    this.trailingIcon,
+    this.hovered = false,
   });
 
   final String label;
   final String value;
   final MerdianColors mc;
   final bool mono;
+  final IconData? trailingIcon;
+  final bool hovered;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 30,
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      height: 28,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: mc.surfaceRecessed,
+        color: hovered ? mc.surfaceHover : mc.surfaceRecessed,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: mc.border),
+        border: Border.all(
+          color: hovered ? mc.borderStrong : mc.borderSubtle,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
             label,
-            style: TextStyle(fontSize: 11, color: mc.inkSecondary),
+            style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
           ),
           const SizedBox(width: 6),
-          Text(
-            value,
-            overflow: TextOverflow.ellipsis,
-            style: mono
-                ? MerdianTheme.mono(
-                    size: 11.5,
-                    weight: FontWeight.w600,
-                    color: mc.inkPrimary,
-                  )
-                : MerdianTheme.tabular(
-                    size: 11.5,
-                    weight: FontWeight.w600,
-                    color: mc.inkPrimary,
-                  ),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 260),
+            child: Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: mono
+                  ? MerdianTheme.mono(
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                      color: mc.inkPrimary,
+                    )
+                  : MerdianTheme.tabular(
+                      size: 11.5,
+                      weight: FontWeight.w600,
+                      color: mc.inkPrimary,
+                    ),
+            ),
           ),
+          if (trailingIcon != null) ...[
+            const SizedBox(width: 6),
+            Icon(
+              trailingIcon,
+              size: 12.5,
+              color: hovered ? mc.accent : mc.inkMuted,
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// 可点击的信息胶囊：保持与 [_InfoPill] 一致的外观并补齐 hover 反馈。
+class _CopyableInfoPill extends StatefulWidget {
+  const _CopyableInfoPill({
+    required this.label,
+    required this.value,
+    required this.onTap,
+    this.mono = false,
+  });
+
+  final String label;
+  final String value;
+  final VoidCallback onTap;
+  final bool mono;
+
+  @override
+  State<_CopyableInfoPill> createState() => _CopyableInfoPillState();
+}
+
+class _CopyableInfoPillState extends State<_CopyableInfoPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: '复制本地地址',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: _InfoPill(
+            label: widget.label,
+            value: widget.value,
+            mc: context.mc,
+            mono: widget.mono,
+            trailingIcon: Icons.copy_rounded,
+            hovered: _hovered,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 「更多操作」触发按钮外观：与 [_CompactIconAction] 保持一致的 30×30 方盒。
+class _MenuTriggerBox extends StatefulWidget {
+  const _MenuTriggerBox({required this.icon});
+
+  final IconData icon;
+
+  @override
+  State<_MenuTriggerBox> createState() => _MenuTriggerBoxState();
+}
+
+class _MenuTriggerBoxState extends State<_MenuTriggerBox> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 120),
+        width: 30,
+        height: 30,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: _hovered ? mc.surfaceHover : mc.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: _hovered ? mc.borderStrong : mc.border,
+          ),
+        ),
+        child: Icon(
+          widget.icon,
+          size: 17,
+          color: _hovered ? mc.inkPrimary : mc.inkSecondary,
+        ),
       ),
     );
   }
@@ -805,12 +1265,12 @@ class _ToolButton extends StatelessWidget {
         return null;
       }),
       textStyle: WidgetStateProperty.all<TextStyle?>(
-        const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+        const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
       ),
       padding: WidgetStateProperty.all<EdgeInsetsGeometry>(
         const EdgeInsets.symmetric(horizontal: 13),
       ),
-      minimumSize: WidgetStateProperty.all<Size>(const Size(0, 34)),
+      minimumSize: WidgetStateProperty.all<Size>(const Size(0, 30)),
       shape: WidgetStateProperty.all<OutlinedBorder>(
         RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       ),
@@ -818,7 +1278,7 @@ class _ToolButton extends StatelessWidget {
     );
     final iconWidget = Icon(
       icon,
-      size: 16,
+      size: 15,
       color: onPressed == null
           ? mc.inkMuted
           : (filled ? onPrimary : mc.inkSecondary),
@@ -904,7 +1364,7 @@ class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
   Widget build(BuildContext context) {
     final mc = context.mc;
     return AlertDialog(
-      backgroundColor: mc.surface,
+      backgroundColor: mc.surfaceElevated,
       title: const Text('Sub-Store 设置'),
       content: SizedBox(
         width: 460,
@@ -916,7 +1376,7 @@ class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
               Text(
                 '若启动时提示「找不到 Node 运行时」，可在此指定本机的 Node 可执行文件路径；留空则自动在包内 substore 目录与系统 PATH 中探测。',
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 11.5,
                   height: 1.5,
                   color: mc.inkSecondary,
                 ),
@@ -953,7 +1413,7 @@ class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
                 const SizedBox(height: 12),
                 Text(
                   _error!,
-                  style: TextStyle(fontSize: 12, color: mc.danger),
+                  style: TextStyle(fontSize: 11.5, color: mc.danger),
                 ),
               ],
             ],

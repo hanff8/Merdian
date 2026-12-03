@@ -24,12 +24,10 @@ void main() {
 
     expect(find.text('Merdian'), findsOneWidget);
     expect(find.text('控制台'), findsOneWidget);
-    expect(
-      find.text('实时信号链路已建立').evaluate().isNotEmpty ||
-          find.text('信号链路待命').evaluate().isNotEmpty,
-      isTrue,
-    );
+    expect(find.text('未连接'), findsAtLeastNWidgets(1));
     expect(find.text('实时吞吐示波器'), findsOneWidget);
-    expect(find.text('启动隧道'), findsOneWidget);
+    expect(find.text('启动代理'), findsOneWidget);
+    expect(find.text('系统代理'), findsOneWidget);
+    expect(find.text('路由模式'), findsOneWidget);
   });
 }

@@ -8,17 +8,22 @@ class MerdianColors extends ThemeExtension<MerdianColors> {
   const MerdianColors({
     required this.canvas,
     required this.surface,
+    required this.surfaceElevated,
     required this.surfaceRecessed,
     required this.surfaceHover,
     required this.sidebarBg,
     required this.border,
+    required this.borderSubtle,
     required this.borderStrong,
+    required this.cardShadow,
     required this.inkPrimary,
     required this.inkSecondary,
     required this.inkMuted,
     required this.accent,
+    required this.accentEnd,
     required this.accentSoft,
     required this.signalUp,
+    required this.signalUpEnd,
     required this.signalUpSoft,
     required this.warning,
     required this.warningSoft,
@@ -28,17 +33,22 @@ class MerdianColors extends ThemeExtension<MerdianColors> {
 
   final Color canvas;
   final Color surface;
+  final Color surfaceElevated;
   final Color surfaceRecessed;
   final Color surfaceHover;
   final Color sidebarBg;
   final Color border;
+  final Color borderSubtle;
   final Color borderStrong;
+  final Color cardShadow;
   final Color inkPrimary;
   final Color inkSecondary;
   final Color inkMuted;
   final Color accent;
+  final Color accentEnd;
   final Color accentSoft;
   final Color signalUp;
+  final Color signalUpEnd;
   final Color signalUpSoft;
   final Color warning;
   final Color warningSoft;
@@ -46,45 +56,55 @@ class MerdianColors extends ThemeExtension<MerdianColors> {
   final Color dangerSoft;
 
   static const light = MerdianColors(
-    canvas: Color(0xFFEEF2F6),
+    canvas: Color(0xFFF3F6FA),
     surface: Color(0xFFFFFFFF),
-    surfaceRecessed: Color(0xFFF5F7FA),
-    surfaceHover: Color(0xFFE9EFF7),
-    sidebarBg: Color(0xFFE5ECF3),
-    border: Color(0xFFD5DFEA),
-    borderStrong: Color(0xFFB8C7D9),
+    surfaceElevated: Color(0xFFFFFFFF),
+    surfaceRecessed: Color(0xFFF6F8FC),
+    surfaceHover: Color(0xFFECF1F8),
+    sidebarBg: Color(0xFFEBEEF5),
+    border: Color(0xFFDCE4EF),
+    borderSubtle: Color(0xFFE7EDF5),
+    borderStrong: Color(0xFFBCCAE0),
+    cardShadow: Color(0x0D0F172A),
     inkPrimary: Color(0xFF0F172A),
     inkSecondary: Color(0xFF475569),
     inkMuted: Color(0xFF64748B),
-    accent: Color(0xFF0F62FE),
-    accentSoft: Color(0x1A0F62FE),
+    accent: Color(0xFF2563EB),
+    accentEnd: Color(0xFF1D4ED8),
+    accentSoft: Color(0x162563EB),
     signalUp: Color(0xFF059669),
-    signalUpSoft: Color(0x1A059669),
+    signalUpEnd: Color(0xFF047857),
+    signalUpSoft: Color(0x16059669),
     warning: Color(0xFFD97706),
-    warningSoft: Color(0x1AD97706),
+    warningSoft: Color(0x16D97706),
     danger: Color(0xFFDC2626),
-    dangerSoft: Color(0x1ADC2626),
+    dangerSoft: Color(0x16DC2626),
   );
 
   static const dark = MerdianColors(
-    canvas: Color(0xFF0B111B),
-    surface: Color(0xFF121B2A),
-    surfaceRecessed: Color(0xFF0E1623),
-    surfaceHover: Color(0xFF1A273C),
-    sidebarBg: Color(0xFF0E1522),
-    border: Color(0xFF223148),
-    borderStrong: Color(0xFF33496B),
-    inkPrimary: Color(0xFFF1F5F9),
-    inkSecondary: Color(0xFF94A3B8),
-    inkMuted: Color(0xFF64748B),
-    accent: Color(0xFF3B82F6),
-    accentSoft: Color(0x263B82F6),
-    signalUp: Color(0xFF10B981),
-    signalUpSoft: Color(0x2410B981),
-    warning: Color(0xFFF59E0B),
-    warningSoft: Color(0x24F59E0B),
-    danger: Color(0xFFEF4444),
-    dangerSoft: Color(0x24EF4444),
+    canvas: Color(0xFF090E17),
+    surface: Color(0xFF101827),
+    surfaceElevated: Color(0xFF162134),
+    surfaceRecessed: Color(0xFF0B111D),
+    surfaceHover: Color(0xFF172338),
+    sidebarBg: Color(0xFF0C121E),
+    border: Color(0xFF1F2D45),
+    borderSubtle: Color(0xFF172235),
+    borderStrong: Color(0xFF334A6E),
+    cardShadow: Color(0x3D020617),
+    inkPrimary: Color(0xFFF2F6FC),
+    inkSecondary: Color(0xFF98A9C2),
+    inkMuted: Color(0xFF687A96),
+    accent: Color(0xFF4B8BFF),
+    accentEnd: Color(0xFF6366F1),
+    accentSoft: Color(0x244B8BFF),
+    signalUp: Color(0xFF10D49B),
+    signalUpEnd: Color(0xFF059669),
+    signalUpSoft: Color(0x2010D49B),
+    warning: Color(0xFFF5A623),
+    warningSoft: Color(0x20F5A623),
+    danger: Color(0xFFF45B69),
+    dangerSoft: Color(0x20F45B69),
   );
 
   Color latencyColor(int? ms) {
@@ -105,17 +125,22 @@ class MerdianColors extends ThemeExtension<MerdianColors> {
   MerdianColors copyWith({
     Color? canvas,
     Color? surface,
+    Color? surfaceElevated,
     Color? surfaceRecessed,
     Color? surfaceHover,
     Color? sidebarBg,
     Color? border,
+    Color? borderSubtle,
     Color? borderStrong,
+    Color? cardShadow,
     Color? inkPrimary,
     Color? inkSecondary,
     Color? inkMuted,
     Color? accent,
+    Color? accentEnd,
     Color? accentSoft,
     Color? signalUp,
+    Color? signalUpEnd,
     Color? signalUpSoft,
     Color? warning,
     Color? warningSoft,
@@ -125,17 +150,22 @@ class MerdianColors extends ThemeExtension<MerdianColors> {
     return MerdianColors(
       canvas: canvas ?? this.canvas,
       surface: surface ?? this.surface,
+      surfaceElevated: surfaceElevated ?? this.surfaceElevated,
       surfaceRecessed: surfaceRecessed ?? this.surfaceRecessed,
       surfaceHover: surfaceHover ?? this.surfaceHover,
       sidebarBg: sidebarBg ?? this.sidebarBg,
       border: border ?? this.border,
+      borderSubtle: borderSubtle ?? this.borderSubtle,
       borderStrong: borderStrong ?? this.borderStrong,
+      cardShadow: cardShadow ?? this.cardShadow,
       inkPrimary: inkPrimary ?? this.inkPrimary,
       inkSecondary: inkSecondary ?? this.inkSecondary,
       inkMuted: inkMuted ?? this.inkMuted,
       accent: accent ?? this.accent,
+      accentEnd: accentEnd ?? this.accentEnd,
       accentSoft: accentSoft ?? this.accentSoft,
       signalUp: signalUp ?? this.signalUp,
+      signalUpEnd: signalUpEnd ?? this.signalUpEnd,
       signalUpSoft: signalUpSoft ?? this.signalUpSoft,
       warning: warning ?? this.warning,
       warningSoft: warningSoft ?? this.warningSoft,
@@ -150,17 +180,22 @@ class MerdianColors extends ThemeExtension<MerdianColors> {
     return MerdianColors(
       canvas: Color.lerp(canvas, other.canvas, t)!,
       surface: Color.lerp(surface, other.surface, t)!,
+      surfaceElevated: Color.lerp(surfaceElevated, other.surfaceElevated, t)!,
       surfaceRecessed: Color.lerp(surfaceRecessed, other.surfaceRecessed, t)!,
       surfaceHover: Color.lerp(surfaceHover, other.surfaceHover, t)!,
       sidebarBg: Color.lerp(sidebarBg, other.sidebarBg, t)!,
       border: Color.lerp(border, other.border, t)!,
+      borderSubtle: Color.lerp(borderSubtle, other.borderSubtle, t)!,
       borderStrong: Color.lerp(borderStrong, other.borderStrong, t)!,
+      cardShadow: Color.lerp(cardShadow, other.cardShadow, t)!,
       inkPrimary: Color.lerp(inkPrimary, other.inkPrimary, t)!,
       inkSecondary: Color.lerp(inkSecondary, other.inkSecondary, t)!,
       inkMuted: Color.lerp(inkMuted, other.inkMuted, t)!,
       accent: Color.lerp(accent, other.accent, t)!,
+      accentEnd: Color.lerp(accentEnd, other.accentEnd, t)!,
       accentSoft: Color.lerp(accentSoft, other.accentSoft, t)!,
       signalUp: Color.lerp(signalUp, other.signalUp, t)!,
+      signalUpEnd: Color.lerp(signalUpEnd, other.signalUpEnd, t)!,
       signalUpSoft: Color.lerp(signalUpSoft, other.signalUpSoft, t)!,
       warning: Color.lerp(warning, other.warning, t)!,
       warningSoft: Color.lerp(warningSoft, other.warningSoft, t)!,
@@ -189,6 +224,20 @@ class MerdianTheme {
         'Menlo',
         'Consolas',
         'monospace',
+      ];
+
+  static List<BoxShadow> cardShadowFor(MerdianColors mc) => [
+        BoxShadow(
+          color: mc.cardShadow,
+          blurRadius: 16,
+          offset: const Offset(0, 4),
+          spreadRadius: -2,
+        ),
+        BoxShadow(
+          color: mc.cardShadow.withValues(alpha: mc.cardShadow.a * 0.5),
+          blurRadius: 4,
+          offset: const Offset(0, 1),
+        ),
       ];
 
   static TextStyle mono({
@@ -244,17 +293,142 @@ class MerdianTheme {
       ),
     );
 
+    final buttonRadius = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(8),
+    );
+
     return base.copyWith(
       extensions: <ThemeExtension<dynamic>>[palette],
-      dividerColor: palette.border,
+      dividerColor: palette.borderSubtle,
+      dividerTheme: DividerThemeData(
+        color: palette.borderSubtle,
+        thickness: 1,
+        space: 1,
+      ),
       cardTheme: CardThemeData(
         color: palette.surface,
         elevation: 0,
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(14),
           side: BorderSide(color: palette.border, width: 1),
         ),
+      ),
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          shape: buttonRadius,
+          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+          minimumSize: const Size(0, 36),
+          textStyle: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: palette.inkPrimary,
+          backgroundColor: palette.surface,
+          side: BorderSide(color: palette.border),
+          shape: buttonRadius,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+          minimumSize: const Size(0, 36),
+          textStyle: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+          foregroundColor: palette.accent,
+          shape: buttonRadius,
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          textStyle: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: palette.surface,
+        selectedColor: palette.accentSoft,
+        disabledColor: palette.surfaceRecessed,
+        showCheckmark: false,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+        labelStyle: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: palette.inkSecondary,
+        ),
+        secondaryLabelStyle: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: palette.accent,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+        ),
+        side: WidgetStateBorderSide.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return BorderSide(color: palette.accent.withValues(alpha: 0.65));
+          }
+          return BorderSide(color: palette.border);
+        }),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return palette.inkMuted.withValues(alpha: 0.45);
+          }
+          if (states.contains(WidgetState.selected)) {
+            return Colors.white;
+          }
+          return palette.inkMuted;
+        }),
+        trackColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.disabled)) {
+            return palette.surfaceRecessed;
+          }
+          if (states.contains(WidgetState.selected)) {
+            return palette.accent;
+          }
+          return palette.surfaceRecessed;
+        }),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) {
+            return Colors.transparent;
+          }
+          return palette.borderStrong;
+        }),
+      ),
+      scrollbarTheme: ScrollbarThemeData(
+        thickness: WidgetStateProperty.all(6),
+        radius: const Radius.circular(999),
+        thumbColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.hovered) ||
+              states.contains(WidgetState.dragged)) {
+            return palette.inkMuted.withValues(alpha: 0.5);
+          }
+          return palette.inkMuted.withValues(alpha: 0.25);
+        }),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: palette.surfaceElevated,
+        surfaceTintColor: Colors.transparent,
+        elevation: 6,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: palette.border),
+        ),
+      ),
+      tooltipTheme: TooltipThemeData(
+        decoration: BoxDecoration(
+          color: palette.inkPrimary,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        textStyle: TextStyle(color: palette.surface, fontSize: 11.5),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -264,7 +438,8 @@ class MerdianTheme {
           horizontal: 12,
           vertical: 10,
         ),
-        hintStyle: TextStyle(color: palette.inkMuted, fontSize: 13),
+        labelStyle: TextStyle(color: palette.inkSecondary, fontSize: 12.5),
+        hintStyle: TextStyle(color: palette.inkMuted, fontSize: 12.5),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(8),
           borderSide: BorderSide(color: palette.border),
@@ -279,10 +454,10 @@ class MerdianTheme {
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: palette.surface,
+        backgroundColor: palette.surfaceElevated,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           side: BorderSide(color: palette.border),
         ),
       ),
@@ -290,6 +465,9 @@ class MerdianTheme {
         backgroundColor: palette.inkPrimary,
         contentTextStyle: TextStyle(color: palette.surface, fontSize: 13),
         behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
       ),
     );
   }
