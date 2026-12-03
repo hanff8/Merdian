@@ -8,6 +8,7 @@ import '../core/config/config_synthesizer.dart';
 import '../core/engine/ffi_engine.dart';
 import '../core/engine/mobile_engine.dart';
 import '../core/engine/sing_box_engine.dart';
+import '../core/engine/core_download_service.dart';
 import '../core/engine/subprocess_engine.dart';
 import '../core/models/app_settings.dart';
 import '../core/models/profile_entry.dart';
@@ -170,6 +171,12 @@ class AppController extends ChangeNotifier {
       }
     }
 
+    // 先确定托管核心目录，再解析引擎，保证进程引擎能看到已下载的核心。
+    await resolveManagedCoreDir();
+    _coreDownloader.repo = _settings.coreRepo.trim().isEmpty
+        ? CoreDownloadService.defaultRepo
+        : _settings.coreRepo.trim();
+
     _syncEnginePaths();
     final engine = await _resolveEngine();
     final version = await engine.getCoreVersion();
@@ -260,14 +267,40 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 托管核心目录缓存（由「核心下载」页写入）。
+  String _managedCoreDir = '';
+
+  String get managedCoreDir => _managedCoreDir;
+
+  CoreDownloadService get coreDownloader => _coreDownloader;
+  late final CoreDownloadService _coreDownloader = CoreDownloadService();
+
+  /// 解析托管核心目录并同步给进程引擎。
+  ///
+  /// 核心只从两处查找：用户显式指定的路径，或应用托管目录。
+  /// 不再扫描 PATH / 常见安装位置——GUI 与核心常同名，
+  /// 自动探测会误把其他实例当成核心拉起。
+  Future<String> resolveManagedCoreDir() async {
+    if (_managedCoreDir.isNotEmpty) return _managedCoreDir;
+    final base = await _storage.getBaseDir();
+    _managedCoreDir =
+        '$base/${CoreDownloadService.managedSubdir}';
+    await Directory(_managedCoreDir).create(recursive: true);
+    _processEngine.managedDir = _managedCoreDir;
+    return _managedCoreDir;
+  }
+
   void _syncEnginePaths() {
     _ffiEngine.customLibraryPath = _settings.customLibraryPath;
     _processEngine.customBinaryPath = _settings.externalBinaryPath;
+    if (_managedCoreDir.isNotEmpty) {
+      _processEngine.managedDir = _managedCoreDir;
+    }
   }
 
   Future<SingBoxEngine> _resolveEngine() async {
     _syncEnginePaths();
-    if (Platform.isAndroid || Platform.isIOS) {
+    if (AppSettings.isMobileHost) {
       return _mobileEngine;
     }
 
@@ -853,6 +886,25 @@ class AppController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // System Proxy, TUN, Routing Mode & Settings
   // ---------------------------------------------------------------------------
+
+  /// 切换核心下载来源仓库。
+  Future<void> updateCoreRepo(String repo) async {
+    final normalized = repo.trim();
+    if (_settings.coreRepo == normalized) {
+      _coreDownloader.repo = normalized.isEmpty
+          ? CoreDownloadService.defaultRepo
+          : normalized;
+      return;
+    }
+    _settings = _settings.copyWith(coreRepo: normalized);
+    await _storage.saveSettings(_settings);
+    _coreDownloader.repo = normalized.isEmpty
+        ? CoreDownloadService.defaultRepo
+        : normalized;
+    _pushAppLog('info', '核心来源已设为: '
+        '${normalized.isEmpty ? CoreDownloadService.defaultRepo : normalized}');
+    notifyListeners();
+  }
 
   Future<void> setRoutingMode(RoutingMode mode) async {
     if (_settings.routingMode == mode) return;

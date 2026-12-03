@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import '../../core/engine/ffi_engine.dart';
@@ -7,6 +5,7 @@ import '../../core/engine/subprocess_engine.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
 import 'routing_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -113,12 +112,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    final isMobile = Platform.isAndroid || Platform.isIOS;
+    final isMobile = AppSettings.isMobileHost;
     final detectedFfi = FfiSingBoxEngine.resolveLibraryPath(
       customPath: _customLibCtrl.text,
     );
+    // 与运行时保持一致：只认显式路径与托管目录，不扫描 PATH。
     final detectedBin = SubprocessSingBoxEngine.resolveBinaryPath(
       customPath: _externalBinCtrl.text,
+      managedDir: widget.controller.managedCoreDir,
     );
 
     return SingleChildScrollView(
@@ -126,28 +127,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '核心参数与系统设置',
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w700,
-                        color: mc.inkPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '调整 sing-box 运行驱动、入站监听、TUN 协议栈、防污染 DNS 与界面外观',
-                      style: TextStyle(fontSize: 12.5, color: mc.inkSecondary),
-                    ),
-                  ],
-                ),
-              ),
+          MerdianPageHeader(
+            title: '核心参数与系统设置',
+            subtitle: '调整 sing-box 运行驱动、入站监听、TUN 协议栈、防污染 DNS 与界面外观',
+            actions: [
               FilledButton.icon(
                 onPressed: _saveAll,
                 icon: const Icon(Icons.check_rounded, size: 17),
@@ -155,11 +138,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 14),
 
           // DNS & 路由 快捷入口
           _SettingsSectionCard(
             title: 'DNS 与路由',
+            icon: Icons.alt_route_rounded,
             children: [
               Row(
                 children: [
@@ -170,19 +154,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         Text(
                           'DNS 设置 / DNS 规则 / 路由策略 / 路由规则',
                           style: TextStyle(
-                            fontSize: 13.5,
+                            fontSize: 13,
                             fontWeight: FontWeight.w600,
                             color: mc.inkPrimary,
                           ),
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: 3),
                         Text(
                           '在独立页面集中配置域名解析与出站路由规则',
-                          style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+                          style: TextStyle(fontSize: 11.5, color: mc.inkSecondary),
                         ),
                       ],
                     ),
                   ),
+                  const SizedBox(width: 12),
                   OutlinedButton.icon(
                     onPressed: () {
                       Navigator.of(context).push(
@@ -218,44 +203,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
           // Appearance & Engine Section
           _SettingsSectionCard(
             title: '界面与核心驱动',
+            icon: Icons.palette_outlined,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '深海仪器盘暗色主题',
-                          style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
-                            color: mc.inkPrimary,
-                          ),
-                        ),
-                        Text(
-                          widget.controller.settings.darkMode
-                              ? '当前：深海暗色高对比面板'
-                              : '当前：冷调阳极铝浅色面板',
-                          style: TextStyle(fontSize: 12, color: mc.inkSecondary),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Switch.adaptive(
-                    value: widget.controller.settings.darkMode,
-                    activeTrackColor: mc.accent,
-                    onChanged: (_) => widget.controller.toggleDarkMode(),
-                  ),
-                ],
+              _SettingRow(
+                title: '深海仪器盘暗色主题',
+                subtitle: widget.controller.settings.darkMode
+                    ? '当前：深海暗色高对比面板'
+                    : '当前：冷调阳极铝浅色面板',
+                trailing: Switch.adaptive(
+                  value: widget.controller.settings.darkMode,
+                  mouseCursor: SystemMouseCursors.click,
+                  onChanged: (_) => widget.controller.toggleDarkMode(),
+                ),
               ),
               if (!isMobile) ...[
-                Divider(height: 24, color: mc.border),
+                const SizedBox(height: 12),
+                Divider(height: 1, color: mc.borderSubtle),
+                const SizedBox(height: 12),
                 Text(
                   '桌面端核心运行模式',
                   style: TextStyle(
@@ -264,7 +233,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: mc.inkPrimary,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -277,7 +246,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ChoiceChip(
                         label: Text(
                           pref.label,
-                          style: const TextStyle(fontSize: 12.5),
+                          style: const TextStyle(fontSize: 13),
                         ),
                         selected: _enginePref == pref,
                         onSelected: (_) => setState(() => _enginePref = pref),
@@ -285,14 +254,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                Text(
-                  '内嵌动态库检测: ${detectedFfi ?? "未找到 (可通过 ./scripts/build_core.sh 构建)"}',
-                  style: MerdianTheme.mono(size: 11.5, color: mc.inkSecondary),
+                _DetectionStatusRow(
+                  label: '内嵌动态库',
+                  detected: detectedFfi != null,
+                  detail: detectedFfi ?? '未找到 (可通过 ./scripts/build_core.sh 构建)',
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  '外部可执行文件: ${detectedBin ?? "PATH 中未检测到 sing-box"}',
-                  style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
+                const SizedBox(height: 10),
+                _DetectionStatusRow(
+                  label: '外部可执行文件',
+                  detected: detectedBin != null,
+                  detail: detectedBin ??
+                      '未找到核心，请到「核心管理」下载，或在此指定路径',
                 ),
                 const SizedBox(height: 12),
                 Row(
@@ -319,11 +291,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
           // Inbound Ports & Control Plane
           _SettingsSectionCard(
             title: '入站端口与控制面',
+            icon: Icons.settings_input_component_rounded,
             children: [
               Row(
                 children: [
@@ -349,6 +322,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: _logLevel,
                       decoration: const InputDecoration(labelText: '内核日志级别'),
                       items: const [
@@ -365,30 +339,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 12),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('允许局域网设备接入 (0.0.0.0)', style: TextStyle(fontSize: 13.5)),
-                subtitle: Text(
-                  '开启后同一局域网下的手机或终端可共享当前设备代理端口',
-                  style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+              _SettingRow(
+                title: '允许局域网设备接入 (0.0.0.0)',
+                subtitle: '开启后同一局域网下的手机或终端可共享当前设备代理端口',
+                trailing: Switch.adaptive(
+                  value: _allowLan,
+                  mouseCursor: SystemMouseCursors.click,
+                  onChanged: (v) => setState(() => _allowLan = v),
                 ),
-                value: _allowLan,
-                onChanged: (v) => setState(() => _allowLan = v),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
           // TUN & Routing
           _SettingsSectionCard(
             title: 'TUN 虚拟网卡与路由策略',
+            icon: Icons.vpn_lock_rounded,
             children: [
               Row(
                 children: [
                   Expanded(
                     child: DropdownButtonFormField<TunStack>(
+                      isExpanded: true,
                       initialValue: _tunStack,
-                      decoration: const InputDecoration(labelText: 'TUN TCP/IP 协议栈'),
+                      decoration:
+                          const InputDecoration(labelText: 'TUN TCP/IP 协议栈'),
                       items: TunStack.values
                           .map(
                             (s) => DropdownMenuItem(
@@ -413,33 +389,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 10),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('绕过局域网与中国大陆地址 (CN Direct)', style: TextStyle(fontSize: 13.5)),
-                subtitle: Text(
-                  '自动对私有网段、.cn 域名与常用国内服务启用本地直连与国内 DNS 解析',
-                  style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+              _SettingRow(
+                title: '绕过局域网与中国大陆地址 (CN Direct)',
+                subtitle: '自动对私有网段、.cn 域名与常用国内服务启用本地直连与国内 DNS 解析',
+                trailing: Switch.adaptive(
+                  value: _bypassChina,
+                  mouseCursor: SystemMouseCursors.click,
+                  onChanged: (v) => setState(() => _bypassChina = v),
                 ),
-                value: _bypassChina,
-                onChanged: (v) => setState(() => _bypassChina = v),
               ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('严格路由防泄漏 (strict_route)', style: TextStyle(fontSize: 13.5)),
-                subtitle: Text(
-                  '防止开启 TUN 时系统多网卡环境产生 DNS 或 UDP 旁路泄漏',
-                  style: TextStyle(fontSize: 12, color: mc.inkSecondary),
+              const SizedBox(height: 10),
+              _SettingRow(
+                title: '严格路由防泄漏 (strict_route)',
+                subtitle: '防止开启 TUN 时系统多网卡环境产生 DNS 或 UDP 旁路泄漏',
+                trailing: Switch.adaptive(
+                  value: _tunStrictRoute,
+                  mouseCursor: SystemMouseCursors.click,
+                  onChanged: (v) => setState(() => _tunStrictRoute = v),
                 ),
-                value: _tunStrictRoute,
-                onChanged: (v) => setState(() => _tunStrictRoute = v),
               ),
             ],
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
 
           // DNS & URL Test
           _SettingsSectionCard(
             title: 'DNS 解析与连通性探测',
+            icon: Icons.dns_outlined,
             children: [
               Row(
                 children: [
@@ -462,7 +438,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               TextField(
                 controller: _testUrlCtrl,
                 decoration: const InputDecoration(
@@ -477,40 +453,133 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 }
 
-class _SettingsSectionCard extends StatelessWidget {
-  const _SettingsSectionCard({
-    required this.title,
-    required this.children,
+class _DetectionStatusRow extends StatelessWidget {
+  const _DetectionStatusRow({
+    required this.label,
+    required this.detected,
+    required this.detail,
   });
 
-  final String title;
-  final List<Widget> children;
+  final String label;
+  final bool detected;
+  final String detail;
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
     return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
-        color: mc.surface,
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: mc.border),
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.borderSubtle),
       ),
-      padding: const EdgeInsets.all(18),
+      child: Row(
+        children: [
+          MerdianPill(
+            text: detected ? '已检测' : '未找到',
+            dotColor: detected ? mc.signalUp : mc.inkMuted,
+            fg: detected ? mc.signalUp : mc.inkMuted,
+            bg: detected ? mc.signalUpSoft : mc.surface,
+            mono: false,
+          ),
+          const SizedBox(width: 10),
+          Text(
+            '$label:',
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+              color: mc.inkSecondary,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              detail,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: MerdianTheme.mono(size: 11.5, color: mc.inkMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsSectionCard extends StatelessWidget {
+  const _SettingsSectionCard({
+    required this.title,
+    required this.children,
+    this.icon,
+  });
+
+  final String title;
+  final List<Widget> children;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: mc.inkPrimary,
-            ),
-          ),
-          const SizedBox(height: 14),
+          MerdianSectionHeader(title: title, icon: icon),
+          const SizedBox(height: 10),
           ...children,
         ],
       ),
+    );
+  }
+}
+
+/// 统一设置行：左侧标题与说明固定左对齐，右侧控件（开关）对齐到卡片右缘。
+class _SettingRow extends StatelessWidget {
+  const _SettingRow({
+    required this.title,
+    required this.subtitle,
+    required this.trailing,
+  });
+
+  final String title;
+  final String subtitle;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: mc.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.5,
+                  color: mc.inkSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 14),
+        trailing,
+      ],
     );
   }
 }

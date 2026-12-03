@@ -1,0 +1,735 @@
+import 'package:flutter/material.dart';
+
+import '../../core/engine/core_download_service.dart';
+import '../../state/app_controller.dart';
+import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
+
+/// 核心下载页。
+///
+/// 职责：
+///   * 展示本地已安装核心的版本、体积与安装时间；
+///   * 并排展示 Release / Alpha 两条通道的最新发布，一键下载；
+///   * 与远端最新版比对，提示是否已是最新；
+///   * 允许修改核心来源仓库（默认官方 SagerNet/sing-box）。
+class CoreDownloadScreen extends StatefulWidget {
+  const CoreDownloadScreen({super.key, required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<CoreDownloadScreen> createState() => _CoreDownloadScreenState();
+}
+
+class _CoreDownloadScreenState extends State<CoreDownloadScreen> {
+  late TextEditingController _repoCtrl;
+
+  InstalledCore? _installed;
+  Map<CoreChannel, CoreRelease?> _latest = const {};
+  CoreUpdateStatus _updateStatus = CoreUpdateStatus.unknown;
+  CoreReleaseSource? _source;
+
+  bool _checking = false;
+  bool _downloading = false;
+  CoreDownloadProgress? _progress;
+  String? _error;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _repoCtrl = TextEditingController(
+      text: widget.controller.settings.coreRepo.trim().isEmpty
+          ? CoreDownloadService.defaultRepo
+          : widget.controller.settings.coreRepo.trim(),
+    );
+    _refreshInstalled();
+  }
+
+  @override
+  void dispose() {
+    _repoCtrl.dispose();
+    super.dispose();
+  }
+
+  String get _repo {
+    final raw = _repoCtrl.text.trim();
+    return raw.isEmpty ? CoreDownloadService.defaultRepo : raw;
+  }
+
+  Future<void> _refreshInstalled() async {
+    final dir = await widget.controller.resolveManagedCoreDir();
+    final installed = await widget.controller.coreDownloader.inspect(dir);
+    if (!mounted) return;
+    setState(() => _installed = installed);
+    if (installed != null) {
+      await _checkUpdate(silent: true);
+    }
+  }
+
+  /// 检查是否有新版本。
+  ///
+  /// [silent] 为 true 时不显示 loading 动画，用于初始化阶段的静默检测。
+  Future<void> _checkUpdate({bool silent = false}) async {
+    if (!mounted) return;
+    if (!silent) setState(() => _checking = true);
+    try {
+      final downloader = widget.controller.coreDownloader;
+      downloader.repo = _repo;
+      final both = await downloader.fetchBothChannels();
+      final latestRelease = both[CoreChannel.release];
+      if (!mounted) return;
+      setState(() {
+        _latest = both;
+        _source = downloader.lastSource;
+        _updateStatus = downloader.compareVersion(
+          _installed?.version ?? '',
+          latestRelease,
+        );
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '获取版本失败：$e');
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
+  Future<void> _download(CoreRelease release) async {
+    if (_downloading) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('下载 ${release.tag}'),
+        content: Text(
+          '将从 GitHub 下载 ${release.channel.label} 通道的核心，'
+          '覆盖当前托管目录下的核心文件。\n\n'
+          '下载完成后需要重启隧道才会生效。',
+          style: const TextStyle(fontSize: 13, height: 1.6),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('开始下载'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    setState(() {
+      _downloading = true;
+      _error = null;
+      _notice = null;
+      _progress = null;
+    });
+
+    try {
+      final dir = await widget.controller.resolveManagedCoreDir();
+      final downloader = widget.controller.coreDownloader;
+      downloader.repo = _repo;
+      await downloader.download(
+        release: release,
+        managedDir: dir,
+        onProgress: (p) {
+          if (mounted) setState(() => _progress = p);
+        },
+      );
+      if (!mounted) return;
+      setState(() => _notice = '已安装 ${release.tag}');
+      await _refreshInstalled();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '下载失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloading = false;
+          _progress = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _saveRepo() async {
+    final ctrl = widget.controller;
+    await ctrl.updateCoreRepo(_repo);
+    await _checkUpdate();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('核心来源已切换为 $_repo')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(22),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MerdianPageHeader(
+            title: '核心管理',
+            subtitle: '单独下载与更新 sing-box 核心，不依赖系统安装或 PATH 探测',
+            badge: _statusBadge(mc),
+            actions: [
+              OutlinedButton.icon(
+                onPressed: _checking || _downloading ? null : _checkUpdate,
+                icon: _checking
+                    ? const SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(strokeWidth: 1.8),
+                      )
+                    : const Icon(Icons.refresh_rounded, size: 16),
+                label: Text(_checking ? '检测中' : '检查更新'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (_error != null) ...[
+            _Banner(message: _error!, isError: true),
+            const SizedBox(height: 12),
+          ],
+          if (_notice != null) ...[
+            _Banner(message: _notice!, isError: false),
+            const SizedBox(height: 12),
+          ],
+          if (_source == CoreReleaseSource.htmlFallback) ...[
+            _Banner(
+              message: 'GitHub API 触发限流，已回退到发布页解析，'
+                  '版本号仍可用但缺少发布时间',
+              isError: false,
+            ),
+            const SizedBox(height: 12),
+          ],
+          _InstalledCard(
+            installed: _installed,
+            status: _updateStatus,
+            latest: _latest[CoreChannel.release],
+            downloader: widget.controller.coreDownloader,
+            onOpenFolder: _installed == null ? null : _showPath,
+          ),
+          const SizedBox(height: 14),
+          _ChannelCard(
+            channel: CoreChannel.release,
+            release: _latest[CoreChannel.release],
+            installedVersion: _installed?.version ?? '',
+            downloader: widget.controller.coreDownloader,
+            busy: _downloading,
+            progress: _progress,
+            onDownload: _download,
+            onOpenUrl: _openUrl,
+          ),
+          const SizedBox(height: 12),
+          _ChannelCard(
+            channel: CoreChannel.alpha,
+            release: _latest[CoreChannel.alpha],
+            installedVersion: _installed?.version ?? '',
+            downloader: widget.controller.coreDownloader,
+            busy: _downloading,
+            progress: _progress,
+            onDownload: _download,
+            onOpenUrl: _openUrl,
+          ),
+          const SizedBox(height: 14),
+          _SourceCard(
+            controller: _repoCtrl,
+            onSave: _downloading ? null : _saveRepo,
+            onReset: () {
+              _repoCtrl.text = CoreDownloadService.defaultRepo;
+              _saveRepo();
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget? _statusBadge(MerdianColors mc) {
+    if (_downloading) {
+      return MerdianPill(
+        text: '下载中',
+        fg: mc.accent,
+        bg: mc.accentSoft,
+      );
+    }
+    if (_installed == null) {
+      return MerdianPill(
+        text: '未安装',
+        fg: mc.inkMuted,
+        dotColor: mc.inkMuted,
+      );
+    }
+    return switch (_updateStatus) {
+      CoreUpdateStatus.upToDate => MerdianPill(
+          text: '已是最新',
+          fg: mc.signalUp,
+          bg: mc.signalUpSoft,
+          dotColor: mc.signalUp,
+        ),
+      CoreUpdateStatus.updateAvailable => MerdianPill(
+          text: '有新版本',
+          fg: mc.warning,
+          bg: mc.warningSoft,
+          dotColor: mc.warning,
+        ),
+      CoreUpdateStatus.unknown => MerdianPill(
+          text: '已安装',
+          fg: mc.inkSecondary,
+          dotColor: mc.inkSecondary,
+        ),
+    };
+  }
+
+  void _showPath() {
+    final path = _installed?.path;
+    if (path == null) return;
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('核心路径'),
+        content: SelectableText(path, style: const TextStyle(fontSize: 12.5)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _openUrl(String url) {
+    // 页面内不自带 URL 打开能力，交由外部浏览器处理（由 shell 层提供）。
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('发布页地址'),
+        content: SelectableText(url, style: const TextStyle(fontSize: 12.5)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Banner extends StatelessWidget {
+  const _Banner({required this.message, required this.isError});
+
+  final String message;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final fg = isError ? mc.danger : mc.signalUp;
+    final bg = isError ? mc.dangerSoft : mc.signalUpSoft;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.check_circle_outline,
+            size: 17,
+            color: fg,
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(fontSize: 12.5, color: mc.inkPrimary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _InstalledCard extends StatelessWidget {
+  const _InstalledCard({
+    required this.installed,
+    required this.status,
+    required this.latest,
+    required this.downloader,
+    required this.onOpenFolder,
+  });
+
+  final InstalledCore? installed;
+  final CoreUpdateStatus status;
+  final CoreRelease? latest;
+  final CoreDownloadService downloader;
+  final VoidCallback? onOpenFolder;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final hasCore = installed != null;
+
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.all(16),
+      highlighted: hasCore && status == CoreUpdateStatus.updateAvailable,
+      highlightColor: mc.warning,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MerdianSectionHeader(
+            icon: Icons.memory_rounded,
+            iconColor: mc.accent,
+            title: '本地核心',
+            trailing: hasCore
+                ? TextButton(
+                    onPressed: onOpenFolder,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: const Text(
+                      '查看路径',
+                      style: TextStyle(fontSize: 12.5),
+                    ),
+                  )
+                : null,
+          ),
+          const SizedBox(height: 12),
+          if (!hasCore)
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 14,
+              ),
+              decoration: BoxDecoration(
+                color: mc.surfaceRecessed,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(color: mc.borderSubtle),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.download_outlined,
+                    size: 17,
+                    color: mc.inkMuted,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      '尚未安装核心，请从下方任一通道下载',
+                      style: TextStyle(fontSize: 12.5, color: mc.inkMuted),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Text(
+                      installed!.version.isEmpty
+                          ? '未知版本'
+                          : 'v${installed!.version}',
+                      style: MerdianTheme.mono(
+                        size: 17,
+                        weight: FontWeight.w600,
+                        color: mc.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    MerdianPill(
+                      text: _formatSize(installed!.sizeBytes),
+                      fg: mc.inkSecondary,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  installed!.path,
+                  maxLines: 2,
+                  style: MerdianTheme.mono(
+                    size: 11,
+                    color: mc.inkMuted,
+                  ),
+                ),
+                if (status == CoreUpdateStatus.updateAvailable &&
+                    latest != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    '可更新至 v${latest!.version}（${latest!.tag}）',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: mc.warning,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+        ],
+      ),
+    );
+  }
+
+  static String _formatSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    const units = ['KB', 'MB', 'GB'];
+    var value = bytes / 1024.0;
+    var i = 0;
+    while (value >= 1024 && i < units.length - 1) {
+      value /= 1024;
+      i++;
+    }
+    return '${value.toStringAsFixed(1)} ${units[i]}';
+  }
+}
+
+class _ChannelCard extends StatelessWidget {
+  const _ChannelCard({
+    required this.channel,
+    required this.release,
+    required this.installedVersion,
+    required this.downloader,
+    required this.busy,
+    required this.progress,
+    required this.onDownload,
+    required this.onOpenUrl,
+  });
+
+  final CoreChannel channel;
+  final CoreRelease? release;
+  final String installedVersion;
+  final CoreDownloadService downloader;
+  final bool busy;
+  final CoreDownloadProgress? progress;
+  final void Function(CoreRelease) onDownload;
+  final void Function(String) onOpenUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final isAlpha = channel == CoreChannel.alpha;
+    final tint = isAlpha ? mc.warning : mc.accent;
+    final rel = release;
+
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: tint.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  isAlpha ? Icons.science_outlined : Icons.verified_outlined,
+                  size: 15,
+                  color: tint,
+                ),
+              ),
+              const SizedBox(width: 9),
+              Text(
+                channel.label,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: mc.inkPrimary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              MerdianPill(
+                text: channel.description,
+                fg: mc.inkMuted,
+                mono: false,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (rel == null)
+            Text(
+              '未获取到该通道的发布信息',
+              style: TextStyle(fontSize: 12.5, color: mc.inkMuted),
+            )
+          else ...[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: [
+                Text(
+                  rel.tag,
+                  style: MerdianTheme.mono(
+                    size: 15,
+                    weight: FontWeight.w600,
+                    color: mc.inkPrimary,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                if (rel.publishedAt != null)
+                  Text(
+                    _formatDate(rel.publishedAt!),
+                    style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+                  ),
+                const Spacer(),
+                if (installedVersion.isNotEmpty &&
+                    downloader.compareVersion(installedVersion, rel) ==
+                        CoreUpdateStatus.upToDate)
+                  MerdianPill(
+                    text: '当前版本',
+                    fg: mc.signalUp,
+                    bg: mc.signalUpSoft,
+                  ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (busy && progress != null) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: progress!.totalBytes > 0 ? progress!.ratio : null,
+                  minHeight: 6,
+                  backgroundColor: mc.surfaceRecessed,
+                  valueColor: AlwaysStoppedAnimation(tint),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                progress!.label,
+                style: MerdianTheme.mono(size: 11, color: mc.inkMuted),
+              ),
+              const SizedBox(height: 10),
+            ],
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(
+                  onPressed: busy ? null : () => onDownload(rel),
+                  icon: const Icon(Icons.download_rounded, size: 16),
+                  label: const Text('下载安装'),
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(0, 34),
+                    backgroundColor: tint,
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => onOpenUrl(rel.htmlUrl),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                  label: const Text('发布页'),
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    minimumSize: const Size(0, 34),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  static String _formatDate(DateTime d) {
+    final local = d.toLocal();
+    return '${local.year}-${local.month.toString().padLeft(2, '0')}-'
+        '${local.day.toString().padLeft(2, '0')}';
+  }
+}
+
+class _SourceCard extends StatelessWidget {
+  const _SourceCard({
+    required this.controller,
+    required this.onSave,
+    required this.onReset,
+  });
+
+  final TextEditingController controller;
+  final VoidCallback? onSave;
+  final VoidCallback onReset;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return MerdianCard(
+      radius: 12,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          MerdianSectionHeader(
+            icon: Icons.link_rounded,
+            iconColor: mc.accent,
+            title: '核心来源',
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'GitHub 仓库，格式 owner/repo。默认官方 '
+            '${CoreDownloadService.defaultRepo}，可改为镜像或 fork。',
+            style: TextStyle(
+              fontSize: 11.5,
+              height: 1.5,
+              color: mc.inkMuted,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: controller,
+                  style: MerdianTheme.mono(size: 12.5),
+                  decoration: const InputDecoration(
+                    hintText: 'SagerNet/sing-box',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton(
+                onPressed: onReset,
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 36),
+                ),
+                child: const Text('恢复默认'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton(
+                onPressed: onSave,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(0, 36),
+                ),
+                child: const Text('应用'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}

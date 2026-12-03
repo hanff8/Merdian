@@ -2,13 +2,17 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../models/app_settings.dart';
 import '../models/telemetry_snapshot.dart';
 import 'sing_box_engine.dart';
 
 class SubprocessSingBoxEngine implements SingBoxEngine {
-  SubprocessSingBoxEngine({this.customBinaryPath = ''});
+  SubprocessSingBoxEngine({this.customBinaryPath = '', this.managedDir = ''});
 
   String customBinaryPath;
+
+  /// 应用托管的核心目录（由「核心下载」页维护）。
+  String managedDir;
   Process? _process;
   DateTime? _startedAt;
   String? _lastError;
@@ -22,46 +26,44 @@ class SubprocessSingBoxEngine implements SingBoxEngine {
   @override
   String get driverLabel => '外部 sing-box 进程';
 
-  static String? resolveBinaryPath({String customPath = ''}) {
-    if (customPath.trim().isNotEmpty && File(customPath.trim()).existsSync()) {
-      return customPath.trim();
+  /// 探测外部 sing-box 可执行文件。
+  ///
+  /// 只认两个来源，绝不扫描系统 PATH 或常见安装目录：
+  ///   1. [customPath]：用户在设置里显式指定的路径；
+  ///   2. [managedDir]：应用自己托管的核心目录（由「核心下载」页写入）。
+  ///
+  /// 早期版本会依次尝试 `$exeDir/sing-box.exe`、`C:\Program Files\sing-box`
+  /// 以及 PATH。问题是 GUI 与核心常常同名（同为 `merdian.exe` / `sing-box`），
+  /// 自动探测会把别的实例当成核心拉起来，导致端口冲突和"杀错进程"。
+  /// 现在改为显式来源，避免这类误伤。
+  static String? resolveBinaryPath({
+    String customPath = '',
+    String managedDir = '',
+  }) {
+    final trimmed = customPath.trim();
+    if (trimmed.isNotEmpty && File(trimmed).existsSync()) {
+      return trimmed;
     }
 
-    final exeDir = File(Platform.resolvedExecutable).parent.path;
-    final candidates = <String>[
-      if (Platform.isWindows) ...[
-        '$exeDir\\sing-box.exe',
-        'C:\\Program Files\\sing-box\\sing-box.exe',
-      ] else ...[
-        '$exeDir/sing-box',
-        '/opt/homebrew/bin/sing-box',
-        '/usr/local/bin/sing-box',
-        '/usr/bin/sing-box',
-      ],
-    ];
-
-    for (final c in candidates) {
-      if (File(c).existsSync()) return c;
-    }
-
-    // Check PATH via which/where
-    try {
-      final result = Process.runSync(
-        Platform.isWindows ? 'where' : 'which',
-        const ['sing-box'],
-      );
-      if (result.exitCode == 0) {
-        final firstLine = '${result.stdout}'.split(RegExp(r'[\r\n]+')).first.trim();
-        if (firstLine.isNotEmpty && File(firstLine).existsSync()) {
-          return firstLine;
-        }
+    // 托管目录：应用自己下载/解压的核心，按平台固定文件名查找。
+    if (managedDir.trim().isNotEmpty) {
+      final names = Platform.isWindows
+          ? const ['sing-box.exe', 'merdian-core.exe']
+          : const ['sing-box', 'merdian-core'];
+      for (final name in names) {
+        final candidate = File('${managedDir.trim()}/$name');
+        if (candidate.existsSync()) return candidate.path;
       }
-    } catch (_) {}
+    }
+
     return null;
   }
 
   String _requireBinary() {
-    final path = resolveBinaryPath(customPath: customBinaryPath);
+    final path = resolveBinaryPath(
+      customPath: customBinaryPath,
+      managedDir: managedDir,
+    );
     if (path == null) {
       throw Exception('未检测到外部 sing-box 可执行文件，请在设置中指定路径或切换为内嵌核心');
     }
@@ -70,14 +72,21 @@ class SubprocessSingBoxEngine implements SingBoxEngine {
 
   @override
   Future<bool> isAvailable() async {
-    if (Platform.isAndroid || Platform.isIOS) return false;
-    return resolveBinaryPath(customPath: customBinaryPath) != null;
+    if (AppSettings.isMobileHost) return false;
+    return resolveBinaryPath(
+          customPath: customBinaryPath,
+          managedDir: managedDir,
+        ) !=
+        null;
   }
 
   @override
   Future<String> getCoreVersion() async {
     if (_cachedVersion.isNotEmpty) return _cachedVersion;
-    final bin = resolveBinaryPath(customPath: customBinaryPath);
+    final bin = resolveBinaryPath(
+      customPath: customBinaryPath,
+      managedDir: managedDir,
+    );
     if (bin == null) return '';
     try {
       final res = await Process.run(bin, const ['version']);

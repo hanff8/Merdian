@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show TargetPlatform;
+
 import '../config/dns_route_builder.dart';
 
 enum RoutingMode {
@@ -90,6 +92,7 @@ class AppSettings {
     this.substoreAutoStart = false,
     this.substoreDataDir = '',
     this.substoreNodeBinary = '',
+    this.coreRepo = '',
   })  : dnsRules = dnsRules ?? DnsRouteDefaults.defaultDnsRules,
         routeRules = routeRules ?? DnsRouteDefaults.defaultRouteRules;
 
@@ -132,7 +135,34 @@ class AppSettings {
   final String substoreDataDir; // 数据目录（空则用默认）
   final String substoreNodeBinary; // 自定义 Node 路径（空则自动探测）
 
-  bool get isMobilePlatform => Platform.isAndroid || Platform.isIOS;
+  /// sing-box 核心的下载来源仓库，格式 `owner/repo`。
+  /// 留空时使用官方 SagerNet/sing-box。
+  final String coreRepo;
+
+  /// 平台判定入口。
+  ///
+  /// 默认走真实的 `dart:io` Platform。桌面端跑测试时 `Platform.isAndroid`
+  /// 恒为 false，移动端分支永远得不到执行；测试可以通过
+  /// [debugPlatformOverride] 注入 `TargetPlatform.android`，从而在不具备
+  /// 安卓构建环境的情况下覆盖这些分支。
+  static TargetPlatform? debugPlatformOverride;
+
+  /// 当前生效的移动端平台标识；桌面运行时为 null。
+  static TargetPlatform? get effectiveMobilePlatform {
+    if (debugPlatformOverride != null) {
+      return debugPlatformOverride == TargetPlatform.android ||
+              debugPlatformOverride == TargetPlatform.iOS
+          ? debugPlatformOverride
+          : null;
+    }
+    if (Platform.isAndroid) return TargetPlatform.android;
+    if (Platform.isIOS) return TargetPlatform.iOS;
+    return null;
+  }
+
+  static bool get isMobileHost => effectiveMobilePlatform != null;
+
+  bool get isMobilePlatform => isMobileHost;
 
   String get clashApiAddress => '127.0.0.1:$clashApiPort';
 
@@ -169,6 +199,7 @@ class AppSettings {
     bool? substoreAutoStart,
     String? substoreDataDir,
     String? substoreNodeBinary,
+    String? coreRepo,
   }) {
     return AppSettings(
       mixedPort: mixedPort ?? this.mixedPort,
@@ -204,6 +235,7 @@ class AppSettings {
       substoreAutoStart: substoreAutoStart ?? this.substoreAutoStart,
       substoreDataDir: substoreDataDir ?? this.substoreDataDir,
       substoreNodeBinary: substoreNodeBinary ?? this.substoreNodeBinary,
+      coreRepo: coreRepo ?? this.coreRepo,
     );
   }
 
@@ -241,6 +273,7 @@ class AppSettings {
       'substoreAutoStart': substoreAutoStart,
       'substoreDataDir': substoreDataDir,
       'substoreNodeBinary': substoreNodeBinary,
+      'coreRepo': coreRepo,
     };
   }
 
@@ -283,6 +316,7 @@ class AppSettings {
       substoreAutoStart: (json['substoreAutoStart'] as bool?) ?? false,
       substoreDataDir: (json['substoreDataDir'] as String?) ?? '',
       substoreNodeBinary: (json['substoreNodeBinary'] as String?) ?? '',
+      coreRepo: (json['coreRepo'] as String?) ?? '',
     );
   }
 

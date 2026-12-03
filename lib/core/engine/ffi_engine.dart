@@ -5,6 +5,8 @@ import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
+import '../models/app_settings.dart';
+
 import '../models/telemetry_snapshot.dart';
 import 'sing_box_engine.dart';
 
@@ -137,7 +139,8 @@ class FfiSingBoxEngine implements SingBoxEngine {
 
   @override
   Future<bool> isAvailable() async {
-    if (Platform.isAndroid || Platform.isIOS) return false;
+    // 移动端没有桌面动态库，一律走 MethodChannel 引擎。
+    if (AppSettings.isMobileHost) return false;
     return _engineLibraryPath() != null;
   }
 

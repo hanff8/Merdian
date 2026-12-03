@@ -7,6 +7,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
 import '../screens/connections_screen.dart';
+import '../screens/core_download_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/logs_screen.dart';
 import '../screens/nodes_screen.dart';
@@ -16,6 +17,7 @@ import '../screens/settings_screen.dart';
 import '../screens/substore_screen.dart';
 import '../screens/template_deploy_screen.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/merdian_components.dart';
 import 'app_title_bar.dart';
 
 class MerdianShell extends StatefulWidget {
@@ -46,6 +48,7 @@ class _MerdianShellState extends State<MerdianShell> {
       6 => SettingsScreen(controller: ctrl),
       7 => TemplateDeployScreen(controller: ctrl),
       8 => SubStoreScreen(controller: ctrl),
+      9 => CoreDownloadScreen(controller: ctrl),
       _ => DashboardScreen(
           controller: ctrl,
           onOpenNodes: () => setState(() => _selectedIndex = 1),
@@ -67,30 +70,41 @@ class _MerdianShellState extends State<MerdianShell> {
           return DragToResizeArea(
             child: Column(
               children: [
-                const AppTitleBar(title: 'Merdian'),
+                AppTitleBar(title: 'Merdian', controller: ctrl),
                 Expanded(
                   child: Scaffold(
-            backgroundColor: mc.canvas,
-            body: Row(
-              children: [
-                _DesktopSidebar(
-                  controller: ctrl,
-                  selectedIndex: _selectedIndex,
-                  onSelect: (idx) => setState(() => _selectedIndex = idx),
-                ),
-                VerticalDivider(width: 1, thickness: 1, color: mc.border),
-                Expanded(
-                  child: Column(
-                    children: [
-                      if (!kIsWeb && Platform.isMacOS)
-                        const SizedBox(height: 10),
-                      Expanded(child: _buildActivePage()),
-                    ],
+                    backgroundColor: mc.canvas,
+                    body: Row(
+                      children: [
+                        _DesktopSidebar(
+                          controller: ctrl,
+                          selectedIndex: _selectedIndex,
+                          onSelect: (idx) =>
+                              setState(() => _selectedIndex = idx),
+                        ),
+                        VerticalDivider(width: 1, thickness: 1, color: mc.border),
+                        Expanded(
+                          child: Column(
+                            children: [
+                              if (!kIsWeb && Platform.isMacOS)
+                                const SizedBox(height: 10),
+                              Expanded(
+                                child: AnimatedSwitcher(
+                                  duration: const Duration(milliseconds: 140),
+                                  switchInCurve: Curves.easeOutCubic,
+                                  switchOutCurve: Curves.easeInCubic,
+                                  child: KeyedSubtree(
+                                    key: ValueKey<int>(_selectedIndex),
+                                    child: _buildActivePage(),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              ],
-                  ),
-                ),
                 ),
               ],
             ),
@@ -109,42 +123,49 @@ class _MerdianShellState extends State<MerdianShell> {
             surfaceTintColor: Colors.transparent,
             elevation: 0,
             titleSpacing: 16,
+            // 360dp 窄屏下「品牌名 + 状态胶囊」会撑破 AppBar title，
+            // 因此两者都可收缩，状态胶囊在极窄时省略文字。
             title: Row(
               children: [
-                _BrandMarkIcon(color: mc.accent),
+                const MerdianBrandMark(size: 26),
                 const SizedBox(width: 9),
-                Text(
-                  'Merdian',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    color: mc.inkPrimary,
+                Flexible(
+                  child: Text(
+                    'Merdian',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                      color: mc.inkPrimary,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 10),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: ctrl.isConnected
-                        ? mc.signalUpSoft
-                        : mc.surfaceRecessed,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(
-                    ctrl.lifecycleState.label,
-                    style: MerdianTheme.mono(
-                      size: 10.5,
-                      weight: FontWeight.w600,
-                      color: ctrl.isConnected ? mc.signalUp : mc.inkMuted,
-                    ),
+                const SizedBox(width: 8),
+                Flexible(
+                  flex: 0,
+                  child: MerdianPill(
+                    text: ctrl.lifecycleState.label,
+                    dotColor:
+                        ctrl.isConnected ? mc.signalUp : mc.inkMuted,
+                    fg: ctrl.isConnected ? mc.signalUp : mc.inkMuted,
+                    bg: ctrl.isConnected ? mc.signalUpSoft : mc.surfaceRecessed,
                   ),
                 ),
               ],
             ),
             actions: [
+              // 移动端没有侧边栏，核心管理从这里进入（index 9）。
+              IconButton(
+                tooltip: '核心管理',
+                onPressed: () => setState(() => _selectedIndex = 9),
+                icon: Icon(
+                  Icons.memory_rounded,
+                  size: 19,
+                  color: _selectedIndex == 9 ? mc.accent : mc.inkSecondary,
+                ),
+              ),
               IconButton(
                 tooltip: '切换亮暗主题',
                 onPressed: ctrl.toggleDarkMode,
@@ -216,6 +237,20 @@ class _MerdianShellState extends State<MerdianShell> {
   }
 }
 
+class _NavItemSpec {
+  const _NavItemSpec({
+    required this.index,
+    required this.icon,
+    required this.label,
+    this.badge,
+  });
+
+  final int index;
+  final IconData icon;
+  final String label;
+  final String? badge;
+}
+
 class _DesktopSidebar extends StatelessWidget {
   const _DesktopSidebar({
     required this.controller,
@@ -230,101 +265,136 @@ class _DesktopSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    final topInset = (!kIsWeb && Platform.isMacOS) ? 34.0 : 18.0;
+    final topInset = (!kIsWeb && Platform.isMacOS) ? 28.0 : 18.0;
+    final connected = controller.isConnected;
 
-    final items = <(IconData, String, String?)>[
-      (Icons.tune_rounded, '控制台', null),
-      (
-        Icons.hub_outlined,
-        '节点矩阵',
-        '${controller.activeNodes.length}',
+    final monitorItems = <_NavItemSpec>[
+      const _NavItemSpec(index: 0, icon: Icons.tune_rounded, label: '控制台'),
+      _NavItemSpec(
+        index: 1,
+        icon: Icons.hub_outlined,
+        label: '节点矩阵',
+        badge: '${controller.activeNodes.length}',
       ),
-      (
-        Icons.layers_outlined,
-        '订阅与配置',
-        '${controller.profiles.length}',
-      ),
-      (
-        Icons.swap_horiz_rounded,
-        '实时连接',
-        controller.connections.isNotEmpty
+      _NavItemSpec(
+        index: 3,
+        icon: Icons.swap_horiz_rounded,
+        label: '实时连接',
+        badge: controller.connections.isNotEmpty
             ? '${controller.connections.length}'
             : null,
       ),
-      (Icons.terminal_rounded, '内核日志', null),
-      (Icons.alt_route_rounded, '路由与 DNS', null),
-      (Icons.settings_outlined, '核心设置', null),
-      (Icons.cloud_upload_outlined, '模板与部署', null),
-      (Icons.dns_outlined, 'Sub-Store', null),
+      const _NavItemSpec(
+        index: 4,
+        icon: Icons.terminal_rounded,
+        label: '内核日志',
+      ),
+    ];
+
+    final configItems = <_NavItemSpec>[
+      _NavItemSpec(
+        index: 2,
+        icon: Icons.layers_outlined,
+        label: '订阅与配置',
+        badge: '${controller.profiles.length}',
+      ),
+      const _NavItemSpec(
+        index: 5,
+        icon: Icons.alt_route_rounded,
+        label: '路由与 DNS',
+      ),
+      const _NavItemSpec(
+        index: 7,
+        icon: Icons.cloud_upload_outlined,
+        label: '模板与部署',
+      ),
+      const _NavItemSpec(
+        index: 8,
+        icon: Icons.dns_outlined,
+        label: 'Sub-Store',
+      ),
+    ];
+
+    final systemItems = <_NavItemSpec>[
+      const _NavItemSpec(
+        index: 9,
+        icon: Icons.memory_rounded,
+        label: '核心管理',
+      ),
+      const _NavItemSpec(
+        index: 6,
+        icon: Icons.settings_outlined,
+        label: '核心设置',
+      ),
     ];
 
     return Container(
-      width: 224,
+      width: 232,
       color: mc.sidebarBg,
       padding: EdgeInsets.fromLTRB(12, topInset, 12, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            child: Row(
-              children: [
-                _BrandMarkIcon(color: mc.accent),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Merdian',
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.2,
-                          color: mc.inkPrimary,
-                        ),
-                      ),
-                      Text(
-                        'sing-box 网络终端',
-                        style: TextStyle(fontSize: 11, color: mc.inkMuted),
-                      ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  tooltip: controller.settings.darkMode ? '切换浅色主题' : '切换暗色主题',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: controller.toggleDarkMode,
-                  icon: Icon(
-                    controller.settings.darkMode
-                        ? Icons.light_mode_outlined
-                        : Icons.dark_mode_outlined,
-                    size: 17,
-                    color: mc.inkSecondary,
-                  ),
-                ),
-              ],
+          Expanded(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const _SidebarSectionLabel(label: '运行监控'),
+                  const SizedBox(height: 6),
+                  for (final item in monitorItems) ...[
+                    _SidebarNavButton(
+                      icon: item.icon,
+                      label: item.label,
+                      badge: item.badge,
+                      selected: selectedIndex == item.index,
+                      onTap: () => onSelect(item.index),
+                    ),
+                    const SizedBox(height: 3),
+                  ],
+                  const SizedBox(height: 14),
+                  const _SidebarSectionLabel(label: '配置与路由'),
+                  const SizedBox(height: 6),
+                  for (final item in configItems) ...[
+                    _SidebarNavButton(
+                      icon: item.icon,
+                      label: item.label,
+                      badge: item.badge,
+                      selected: selectedIndex == item.index,
+                      onTap: () => onSelect(item.index),
+                    ),
+                    const SizedBox(height: 3),
+                  ],
+                  const SizedBox(height: 14),
+                  const _SidebarSectionLabel(label: '系统'),
+                  const SizedBox(height: 6),
+                  for (final item in systemItems) ...[
+                    _SidebarNavButton(
+                      icon: item.icon,
+                      label: item.label,
+                      badge: item.badge,
+                      selected: selectedIndex == item.index,
+                      onTap: () => onSelect(item.index),
+                    ),
+                    const SizedBox(height: 3),
+                  ],
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 16),
-          for (var i = 0; i < items.length; i++) ...[
-            _SidebarNavButton(
-              icon: items[i].$1,
-              label: items[i].$2,
-              badge: items[i].$3,
-              selected: selectedIndex == i,
-              onTap: () => onSelect(i),
-            ),
-            const SizedBox(height: 4),
-          ],
-          const Spacer(),
+          const SizedBox(height: 12),
           // Bottom Live Telemetry Status Dock
           Container(
-            padding: const EdgeInsets.all(10),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: mc.surface,
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(color: mc.border),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: connected
+                    ? mc.signalUp.withValues(alpha: 0.35)
+                    : mc.border,
+              ),
+              boxShadow: MerdianTheme.cardShadowFor(mc),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -335,10 +405,16 @@ class _DesktopSidebar extends StatelessWidget {
                       width: 8,
                       height: 8,
                       decoration: BoxDecoration(
-                        color: controller.isConnected
-                            ? mc.signalUp
-                            : mc.inkMuted,
+                        color: connected ? mc.signalUp : mc.inkMuted,
                         shape: BoxShape.circle,
+                        boxShadow: connected
+                            ? [
+                                BoxShadow(
+                                  color: mc.signalUp.withValues(alpha: 0.55),
+                                  blurRadius: 6,
+                                ),
+                              ]
+                            : null,
                       ),
                     ),
                     const SizedBox(width: 7),
@@ -352,32 +428,75 @@ class _DesktopSidebar extends StatelessWidget {
                         ),
                       ),
                     ),
-                    Text(
-                      ':${controller.settings.mixedPort}',
-                      style: MerdianTheme.mono(
-                        size: 11,
-                        color: mc.inkMuted,
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: mc.surfaceRecessed,
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: mc.borderSubtle),
+                      ),
+                      child: Text(
+                        ':${controller.settings.mixedPort}',
+                        style: MerdianTheme.mono(
+                          size: 10.5,
+                          color: mc.inkMuted,
+                        ),
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 9),
+                Divider(height: 1, color: mc.borderSubtle),
+                const SizedBox(height: 9),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      '↓ ${formatBytes(controller.currentDownBps, perSecond: true)}',
-                      style: MerdianTheme.mono(
-                        size: 11,
-                        color: mc.accent,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.south_rounded,
+                          size: 12,
+                          color: mc.accent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          formatBytes(
+                            controller.currentDownBps,
+                            perSecond: true,
+                          ),
+                          style: MerdianTheme.mono(
+                            size: 11,
+                            weight: FontWeight.w600,
+                            color: mc.accent,
+                          ),
+                        ),
+                      ],
                     ),
-                    Text(
-                      '↑ ${formatBytes(controller.currentUpBps, perSecond: true)}',
-                      style: MerdianTheme.mono(
-                        size: 11,
-                        color: mc.signalUp,
-                      ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.north_rounded,
+                          size: 12,
+                          color: mc.signalUp,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          formatBytes(
+                            controller.currentUpBps,
+                            perSecond: true,
+                          ),
+                          style: MerdianTheme.mono(
+                            size: 11,
+                            weight: FontWeight.w600,
+                            color: mc.signalUp,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -390,7 +509,30 @@ class _DesktopSidebar extends StatelessWidget {
   }
 }
 
-class _SidebarNavButton extends StatelessWidget {
+class _SidebarSectionLabel extends StatelessWidget {
+  const _SidebarSectionLabel({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: mc.inkMuted,
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarNavButton extends StatefulWidget {
   const _SidebarNavButton({
     required this.icon,
     required this.label,
@@ -406,52 +548,95 @@ class _SidebarNavButton extends StatelessWidget {
   final VoidCallback onTap;
 
   @override
+  State<_SidebarNavButton> createState() => _SidebarNavButtonState();
+}
+
+class _SidebarNavButtonState extends State<_SidebarNavButton> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    return Material(
-      color: selected ? mc.surface : Colors.transparent,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+    final selected = widget.selected;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.fromLTRB(4, 8, 10, 8),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(8),
+            color: selected
+                ? mc.surface
+                : (_hovered ? mc.surfaceHover : Colors.transparent),
+            borderRadius: BorderRadius.circular(9),
             border: Border.all(
               color: selected ? mc.border : Colors.transparent,
             ),
+            boxShadow: selected
+                ? [
+                    BoxShadow(
+                      color: mc.cardShadow,
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
           child: Row(
             children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                width: 3,
+                height: 16,
+                decoration: BoxDecoration(
+                  color: selected ? mc.accent : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+              const SizedBox(width: 8),
               Icon(
-                icon,
-                size: 18,
-                color: selected ? mc.accent : mc.inkSecondary,
+                widget.icon,
+                size: 17,
+                color: selected
+                    ? mc.accent
+                    : (_hovered ? mc.inkPrimary : mc.inkSecondary),
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  label,
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                    color: selected ? mc.inkPrimary : mc.inkSecondary,
+                    color: selected
+                        ? mc.inkPrimary
+                        : (_hovered ? mc.inkPrimary : mc.inkSecondary),
                   ),
                 ),
               ),
-              if (badge != null)
+              if (widget.badge != null)
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
-                    vertical: 1,
+                    vertical: 1.5,
                   ),
                   decoration: BoxDecoration(
                     color: selected ? mc.accentSoft : mc.surfaceRecessed,
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: selected
+                          ? mc.accent.withValues(alpha: 0.25)
+                          : mc.borderSubtle,
+                    ),
                   ),
                   child: Text(
-                    badge!,
+                    widget.badge!,
                     style: MerdianTheme.mono(
                       size: 10.5,
                       weight: FontWeight.w600,
@@ -462,30 +647,6 @@ class _SidebarNavButton extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _BrandMarkIcon extends StatelessWidget {
-  const _BrandMarkIcon({required this.color});
-
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 28,
-      height: 28,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(7),
-      ),
-      alignment: Alignment.center,
-      child: const Icon(
-        Icons.alt_route_rounded,
-        size: 17,
-        color: Colors.white,
       ),
     );
   }
