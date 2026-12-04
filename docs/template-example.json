@@ -1,0 +1,789 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "dns-cn",
+        "server": "223.5.5.5",
+        "detour": "direct"
+      },
+      {
+        "type": "https",
+        "tag": "dns-remote",
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "path": "/dns-query",
+        "tls": {
+          "enabled": true,
+          "server_name": "cloudflare-dns.com"
+        },
+        "detour": "proxy",
+        "domain_resolver": "dns-cn"
+      },
+      {
+        "type": "local",
+        "tag": "dns-local"
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [
+          ".local",
+          ".lan",
+          ".internal",
+          ".home.arpa"
+        ],
+        "server": "dns-local"
+      },
+      {
+        "domain_suffix": [
+          ".cn",
+          "baidu.com",
+          "bdstatic.com",
+          "qq.com",
+          "tencent.com",
+          "weixin.qq.com",
+          "wechat.com",
+          "taobao.com",
+          "tmall.com",
+          "alipay.com",
+          "aliyun.com",
+          "alicdn.com",
+          "jd.com",
+          "163.com",
+          "126.net",
+          "bilibili.com",
+          "hdslb.com",
+          "douyin.com",
+          "bytedance.com",
+          "zhihu.com",
+          "weibo.com",
+          "sina.com.cn",
+          "xiaohongshu.com",
+          "meituan.com",
+          "dianping.com",
+          "pinduoduo.com",
+          "mi.com",
+          "xiaomi.com",
+          "huawei.com",
+          "csdn.net",
+          "gitee.com",
+          "12306.cn"
+        ],
+        "server": "dns-cn"
+      },
+      {
+        "domain_suffix": [
+          "netflix.com",
+          "nflxvideo.net",
+          "nflximg.net",
+          "nflxext.com",
+          "disneyplus.com",
+          "disney.com",
+          "dssott.com",
+          "bamgrid.com",
+          "hbomax.com",
+          "max.com",
+          "hulu.com",
+          "primevideo.com",
+          "amazonvideo.com",
+          "youtube.com",
+          "youtu.be",
+          "ytimg.com",
+          "googlevideo.com",
+          "twitch.tv",
+          "ttvnw.net",
+          "spotify.com",
+          "scdn.co"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "openai.com",
+          "chatgpt.com",
+          "oaistatic.com",
+          "oaiusercontent.com",
+          "anthropic.com",
+          "claude.ai",
+          "gemini.google.com",
+          "bard.google.com",
+          "perplexity.ai",
+          "midjourney.com",
+          "poe.com",
+          "x.ai",
+          "groq.com",
+          "mistral.ai"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "twitter.com",
+          "x.com",
+          "twimg.com",
+          "t.co",
+          "telegram.org",
+          "t.me",
+          "telegram.me",
+          "tdesktop.com",
+          "facebook.com",
+          "fbcdn.net",
+          "instagram.com",
+          "cdninstagram.com",
+          "whatsapp.com",
+          "whatsapp.net",
+          "discord.com",
+          "discordapp.com",
+          "discord.gg",
+          "reddit.com",
+          "redd.it",
+          "redditmedia.com"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "google.com",
+          "googleapis.com",
+          "gstatic.com",
+          "googleusercontent.com",
+          "gmail.com",
+          "ggpht.com",
+          "google.co.jp",
+          "google.co.uk",
+          "withgoogle.com"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "github.com",
+          "githubusercontent.com",
+          "githubassets.com",
+          "ghcr.io",
+          "gitlab.com",
+          "bitbucket.org",
+          "docker.com",
+          "docker.io",
+          "npmjs.org",
+          "npmjs.com",
+          "pypi.org",
+          "pythonhosted.org",
+          "rubygems.org",
+          "crates.io",
+          "golang.org",
+          "go.dev",
+          "rust-lang.org",
+          "maven.org",
+          "gradle.org",
+          "stackoverflow.com",
+          "stackexchange.com"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "apple.com",
+          "icloud.com",
+          "icloud-content.com",
+          "mzstatic.com",
+          "apple-dns.net",
+          "cdn-apple.com"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "microsoft.com",
+          "live.com",
+          "office.com",
+          "office365.com",
+          "onedrive.com",
+          "sharepoint.com",
+          "windowsupdate.com",
+          "msftconnecttest.com",
+          "azureedge.net"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "domain_suffix": [
+          "steampowered.com",
+          "steamstatic.com",
+          "steamcommunity.com",
+          "epicgames.com",
+          "epicgames.dev",
+          "playstation.com",
+          "playstation.net",
+          "xbox.com",
+          "xboxlive.com",
+          "nintendo.com",
+          "nintendo.net",
+          "riotgames.com",
+          "leagueoflegends.com"
+        ],
+        "server": "dns-remote"
+      },
+      {
+        "clash_mode": "direct",
+        "server": "dns-cn"
+      },
+      {
+        "clash_mode": "global",
+        "server": "dns-remote"
+      }
+    ],
+    "final": "dns-remote",
+    "independent_cache": true,
+    "strategy": "prefer_ipv4"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": [
+        "auto",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "app-streaming",
+        "app-ai",
+        "app-social",
+        "app-google",
+        "app-dev",
+        "app-apple",
+        "app-microsoft",
+        "app-game",
+        "香港 IEPL 01",
+        "日本 东京 01",
+        "美国 洛杉矶 01",
+        "direct"
+      ],
+      "default": "auto",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "urltest",
+      "tag": "auto",
+      "outbounds": [
+        "香港 IEPL 01",
+        "日本 东京 01",
+        "美国 洛杉矶 01"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "3m",
+      "tolerance": 50
+    },
+    {
+      "type": "urltest",
+      "tag": "region-auto",
+      "outbounds": [
+        "region-hk",
+        "region-jp",
+        "region-us"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "5m",
+      "tolerance": 50
+    },
+    {
+      "type": "urltest",
+      "tag": "region-hk-auto",
+      "outbounds": [
+        "香港 IEPL 01"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "3m",
+      "tolerance": 50
+    },
+    {
+      "type": "selector",
+      "tag": "region-hk",
+      "outbounds": [
+        "region-hk-auto",
+        "香港 IEPL 01"
+      ],
+      "default": "region-hk-auto",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "urltest",
+      "tag": "region-jp-auto",
+      "outbounds": [
+        "日本 东京 01"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "3m",
+      "tolerance": 50
+    },
+    {
+      "type": "selector",
+      "tag": "region-jp",
+      "outbounds": [
+        "region-jp-auto",
+        "日本 东京 01"
+      ],
+      "default": "region-jp-auto",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "urltest",
+      "tag": "region-us-auto",
+      "outbounds": [
+        "美国 洛杉矶 01"
+      ],
+      "url": "https://www.gstatic.com/generate_204",
+      "interval": "3m",
+      "tolerance": 50
+    },
+    {
+      "type": "selector",
+      "tag": "region-us",
+      "outbounds": [
+        "region-us-auto",
+        "美国 洛杉矶 01"
+      ],
+      "default": "region-us-auto",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-streaming",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-ai",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-social",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-google",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-dev",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-apple",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-microsoft",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "selector",
+      "tag": "app-game",
+      "outbounds": [
+        "proxy",
+        "region-auto",
+        "region-hk",
+        "region-jp",
+        "region-us",
+        "direct"
+      ],
+      "default": "proxy",
+      "interrupt_exist_connections": false
+    },
+    {
+      "type": "vless",
+      "tag": "香港 IEPL 01",
+      "server": "hk1.example.net",
+      "server_port": 443,
+      "uuid": "11111111-1111-1111-1111-111111111111"
+    },
+    {
+      "type": "trojan",
+      "tag": "日本 东京 01",
+      "server": "jp1.example.net",
+      "server_port": 443,
+      "password": "pass"
+    },
+    {
+      "type": "vmess",
+      "tag": "美国 洛杉矶 01",
+      "server": "us1.example.net",
+      "server_port": 443,
+      "uuid": "22222222-2222-2222-2222-222222222222"
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-cn",
+    "rules": [
+      {
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "outbound": "direct"
+      },
+      {
+        "clash_mode": "direct",
+        "outbound": "direct"
+      },
+      {
+        "clash_mode": "global",
+        "outbound": "proxy"
+      },
+      {
+        "domain_suffix": [
+          "netflix.com",
+          "nflxvideo.net",
+          "nflximg.net",
+          "nflxext.com",
+          "disneyplus.com",
+          "disney.com",
+          "dssott.com",
+          "bamgrid.com",
+          "hbomax.com",
+          "max.com",
+          "hulu.com",
+          "primevideo.com",
+          "amazonvideo.com",
+          "youtube.com",
+          "youtu.be",
+          "ytimg.com",
+          "googlevideo.com",
+          "twitch.tv",
+          "ttvnw.net",
+          "spotify.com",
+          "scdn.co"
+        ],
+        "outbound": "app-streaming"
+      },
+      {
+        "domain_suffix": [
+          "openai.com",
+          "chatgpt.com",
+          "oaistatic.com",
+          "oaiusercontent.com",
+          "anthropic.com",
+          "claude.ai",
+          "gemini.google.com",
+          "bard.google.com",
+          "perplexity.ai",
+          "midjourney.com",
+          "poe.com",
+          "x.ai",
+          "groq.com",
+          "mistral.ai"
+        ],
+        "outbound": "app-ai"
+      },
+      {
+        "domain_suffix": [
+          "twitter.com",
+          "x.com",
+          "twimg.com",
+          "t.co",
+          "telegram.org",
+          "t.me",
+          "telegram.me",
+          "tdesktop.com",
+          "facebook.com",
+          "fbcdn.net",
+          "instagram.com",
+          "cdninstagram.com",
+          "whatsapp.com",
+          "whatsapp.net",
+          "discord.com",
+          "discordapp.com",
+          "discord.gg",
+          "reddit.com",
+          "redd.it",
+          "redditmedia.com"
+        ],
+        "outbound": "app-social"
+      },
+      {
+        "domain_suffix": [
+          "google.com",
+          "googleapis.com",
+          "gstatic.com",
+          "googleusercontent.com",
+          "gmail.com",
+          "ggpht.com",
+          "google.co.jp",
+          "google.co.uk",
+          "withgoogle.com"
+        ],
+        "outbound": "app-google"
+      },
+      {
+        "domain_suffix": [
+          "github.com",
+          "githubusercontent.com",
+          "githubassets.com",
+          "ghcr.io",
+          "gitlab.com",
+          "bitbucket.org",
+          "docker.com",
+          "docker.io",
+          "npmjs.org",
+          "npmjs.com",
+          "pypi.org",
+          "pythonhosted.org",
+          "rubygems.org",
+          "crates.io",
+          "golang.org",
+          "go.dev",
+          "rust-lang.org",
+          "maven.org",
+          "gradle.org",
+          "stackoverflow.com",
+          "stackexchange.com"
+        ],
+        "outbound": "app-dev"
+      },
+      {
+        "domain_suffix": [
+          "apple.com",
+          "icloud.com",
+          "icloud-content.com",
+          "mzstatic.com",
+          "apple-dns.net",
+          "cdn-apple.com"
+        ],
+        "outbound": "app-apple"
+      },
+      {
+        "domain_suffix": [
+          "microsoft.com",
+          "live.com",
+          "office.com",
+          "office365.com",
+          "onedrive.com",
+          "sharepoint.com",
+          "windowsupdate.com",
+          "msftconnecttest.com",
+          "azureedge.net"
+        ],
+        "outbound": "app-microsoft"
+      },
+      {
+        "domain_suffix": [
+          "steampowered.com",
+          "steamstatic.com",
+          "steamcommunity.com",
+          "epicgames.com",
+          "epicgames.dev",
+          "playstation.com",
+          "playstation.net",
+          "xbox.com",
+          "xboxlive.com",
+          "nintendo.com",
+          "nintendo.net",
+          "riotgames.com",
+          "leagueoflegends.com"
+        ],
+        "outbound": "app-game"
+      },
+      {
+        "domain_suffix": [
+          ".cn",
+          "baidu.com",
+          "bdstatic.com",
+          "qq.com",
+          "tencent.com",
+          "weixin.qq.com",
+          "wechat.com",
+          "taobao.com",
+          "tmall.com",
+          "alipay.com",
+          "aliyun.com",
+          "alicdn.com",
+          "jd.com",
+          "163.com",
+          "126.net",
+          "bilibili.com",
+          "hdslb.com",
+          "douyin.com",
+          "bytedance.com",
+          "zhihu.com",
+          "weibo.com",
+          "sina.com.cn",
+          "xiaohongshu.com",
+          "meituan.com",
+          "dianping.com",
+          "pinduoduo.com",
+          "mi.com",
+          "xiaomi.com",
+          "huawei.com",
+          "csdn.net",
+          "gitee.com",
+          "12306.cn"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "ip_cidr": [
+          "10.0.0.0/8",
+          "172.16.0.0/12",
+          "192.168.0.0/16",
+          "100.64.0.0/10",
+          "127.0.0.0/8",
+          "169.254.0.0/16",
+          "1.0.1.0/24",
+          "1.0.2.0/23",
+          "1.0.8.0/21",
+          "1.0.32.0/19",
+          "1.1.0.0/24",
+          "1.1.2.0/23",
+          "1.1.4.0/22",
+          "1.2.0.0/23",
+          "14.0.0.0/8",
+          "27.0.0.0/8",
+          "36.0.0.0/8",
+          "39.0.0.0/8",
+          "42.0.0.0/8",
+          "49.0.0.0/8",
+          "58.0.0.0/8",
+          "59.0.0.0/8",
+          "60.0.0.0/8",
+          "61.0.0.0/8",
+          "101.0.0.0/8",
+          "106.0.0.0/8",
+          "110.0.0.0/8",
+          "111.0.0.0/8",
+          "112.0.0.0/8",
+          "113.0.0.0/8",
+          "114.0.0.0/8",
+          "115.0.0.0/8",
+          "116.0.0.0/8",
+          "117.0.0.0/8",
+          "118.0.0.0/8",
+          "119.0.0.0/8",
+          "120.0.0.0/8",
+          "121.0.0.0/8",
+          "122.0.0.0/8",
+          "123.0.0.0/8",
+          "124.0.0.0/8",
+          "125.0.0.0/8",
+          "171.0.0.0/8",
+          "175.0.0.0/8",
+          "180.0.0.0/8",
+          "182.0.0.0/8",
+          "183.0.0.0/8",
+          "202.96.0.0/12",
+          "210.0.0.0/8",
+          "211.0.0.0/8",
+          "218.0.0.0/8",
+          "219.0.0.0/8",
+          "220.0.0.0/8",
+          "221.0.0.0/8",
+          "222.0.0.0/8",
+          "223.0.0.0/8"
+        ],
+        "outbound": "direct"
+      }
+    ],
+    "final": "proxy"
+  },
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:19090",
+      "secret": "merdian-local-token",
+      "default_mode": "rule"
+    },
+    "cache_file": {
+      "enabled": true,
+      "path": "cache.db"
+    }
+  }
+}

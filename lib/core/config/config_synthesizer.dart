@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
 import '../models/proxy_node.dart';
+import 'builtin_template.dart';
 import 'dns_route_builder.dart';
 
 class ConfigSynthesizer {
@@ -14,6 +15,11 @@ class ConfigSynthesizer {
   }) {
     if (profile.hasRawJson) {
       return _patchRawConfig(profile.rawSingBoxJson!, settings);
+    }
+    // 分组增强模板：出站按国家/地区与应用分组，DNS 与路由更完整。
+    // 默认关闭，保持既有行为；用户在设置里显式开启后生效。
+    if (settings.groupedTemplate) {
+      return BuiltinTemplate.synthesize(profile: profile, settings: settings);
     }
     final map = buildConfigMap(profile: profile, settings: settings);
     return _prettyEncoder.convert(map);
