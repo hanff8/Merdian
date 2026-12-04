@@ -88,6 +88,21 @@ LOCAL_PROPS="${ROOT_DIR}/android/local.properties"
   fi
 } > "${LOCAL_PROPS}"
 
+# 检查 NDK 完整性。
+#
+# 中断过的 NDK 下载会留下一个空目录，Gradle 直到配置阶段才报
+# "did not have a source.properties file"，白等一轮。这里提前发现。
+if [[ -d "${ANDROID_HOME}/ndk" ]]; then
+  while IFS= read -r ndk_dir; do
+    if [[ -d "${ndk_dir}" && ! -f "${ndk_dir}/source.properties" ]]; then
+      warn "NDK 目录不完整: ${ndk_dir}"
+      warn "  缺少 source.properties，可能是下载中断留下的。"
+      warn "  删除该目录后重跑即可。"
+      die "已中止构建，避免 Gradle 在配置阶段失败"
+    fi
+  done < <(find "${ANDROID_HOME}/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
+fi
+
 log "Gradle 用户目录: ${GRADLE_USER_HOME}"
 log "Android SDK:     ${ANDROID_HOME}"
 log "JAVA_HOME:       ${JAVA_HOME:-(系统默认)}"
