@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'builtin_template.dart';
 import 'subscribe_template.dart';
 import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
@@ -115,6 +116,17 @@ class SubscribeTemplateSynthesizer {
     Map<String, List<ProxyNode>> groups = const {},
   }) {
     final warnings = <String>[];
+
+    // 分组增强模板不是静态 JSON：它要按当前配置里的节点动态生成
+    // 地区组与应用组，所以模板体里只存一个标记，这里直接分流。
+    if (template.configJson.contains(_groupedMarker)) {
+      return _synthesizeGrouped(
+        profile: profile,
+        settings: settings,
+        groups: groups,
+      );
+    }
+
     final root = _decodeTemplate(template.configJson);
 
     // 用户常直接粘贴上游旧模板；先做无副作用的 v1.14 字段归一化。
@@ -273,6 +285,53 @@ class SubscribeTemplateSynthesizer {
       nodeCount: appendedTags.length,
       groupTags: groupTags,
       warnings: warnings,
+    );
+  }
+
+  /// 分组增强模板的识别标记。模板体里出现该字符串即走动态生成。
+  static const String _groupedMarker = '__builtin_grouped__';
+
+  /// 动态生成分组模板的配置。
+  ///
+  /// 节点来源优先用订阅分组里汇总的节点；没有分组时退回当前配置的节点。
+  TemplateSynthesizeResult _synthesizeGrouped({
+    required ProfileEntry profile,
+    required AppSettings settings,
+    required Map<String, List<ProxyNode>> groups,
+  }) {
+    final nodes = <ProxyNode>[
+      for (final list in groups.values) ...list,
+      ...profile.nodes,
+    ];
+
+    // 按 tag 去重，避免分组与配置里出现同一节点
+    final seen = <String>{};
+    final unique = <ProxyNode>[
+      for (final node in nodes)
+        if (seen.add(node.tag)) node,
+    ];
+
+    final effective = unique.isEmpty
+        ? profile
+        : profile.copyWith(nodes: unique);
+
+    final configJson = BuiltinTemplate.synthesize(
+      profile: effective,
+      settings: settings,
+    );
+    final map = jsonDecode(configJson) as Map<String, dynamic>;
+    final outbounds = (map['outbounds'] as List?) ?? const [];
+    final groupTags = <String>[
+      for (final o in outbounds)
+        if (o is Map && o['type'] == 'selector' && o['tag'] is String)
+          o['tag'] as String,
+    ];
+
+    return TemplateSynthesizeResult(
+      configJson: configJson,
+      nodeCount: unique.length,
+      groupTags: groupTags,
+      warnings: const [],
     );
   }
 

@@ -31,7 +31,8 @@ class TemplateDeployScreen extends StatefulWidget {
 }
 
 class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
-  final StorageService _storage = StorageService();
+  // 复用 controller 的存储实例，避免测试环境读到真实用户目录。
+  StorageService get _storage => widget.controller.storage;
 
   final TextEditingController _jsonController = TextEditingController();
   final TextEditingController _hostController =
@@ -87,6 +88,10 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
       if (!mounted) return;
       _templates = templates;
       _selectedTemplateId = templates.isNotEmpty ? templates.first.id : null;
+      // 进入页面即渲染一次预览，用户不用先点「生成配置」。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _generateConfig(silent: true);
+      });
       _hostController.text = settings.host;
       _userController.text = settings.user;
       _passwordController.text = settings.password;
@@ -146,7 +151,8 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
     );
   }
 
-  Future<void> _generateConfig() async {
+  /// 生成配置。[silent] 为 true 时不弹成功提示，用于自动预览。
+  Future<void> _generateConfig({bool silent = false}) async {
     final template = _selectedTemplate();
     if (template == null) {
       _showError('请先导入或选择一个模板');
@@ -173,7 +179,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
         _warnings = List<String>.from(result.warnings);
         _copied = false;
       });
-      _showInfo('配置已生成');
+      if (!silent) _showInfo('配置已生成');
     } catch (e) {
       _showError('生成配置失败：$e');
     } finally {
@@ -571,6 +577,10 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                 jsonController: _jsonController,
                 onSelectTemplate: (value) {
                   setState(() => _selectedTemplateId = value);
+                  // 切模板立即刷新预览，不必再点生成。
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _generateConfig(silent: true);
+                  });
                 },
                 onGenerate: _generateConfig,
                 onImport: _importTemplate,

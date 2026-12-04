@@ -52,6 +52,14 @@ class SubscribeTemplateCatalog {
       isBuiltIn: true,
     ),
     SubscribeTemplate(
+      id: 'grouped',
+      name: '分组增强模板（地区 + 应用）',
+      description: '出站按国家/地区与应用（流媒体、AI、社交等）分组，'
+          'DNS 国内外分离解析，路由规则完整。节点分组在生成时按当前配置动态计算。',
+      configJson: _groupedConfigJson,
+      isBuiltIn: true,
+    ),
+    SubscribeTemplate(
       id: 'rule-lite',
       name: '规则模式精简模板',
       description: '仅保留 mixed 入站、代理/直连分流与基础 DNS，适合快速开启规则模式。',
@@ -232,3 +240,9 @@ const String _ruleLiteConfigJson = r'''{
     }
   }
 }''';
+
+/// 分组增强模板的占位标记。
+///
+/// 该模板无法用静态 JSON 表达：地区组与应用组依赖当前配置里的节点。
+/// 合成器识别到这个标记后会走动态生成分支。
+const String _groupedConfigJson = '{"__builtin_grouped__": true}';

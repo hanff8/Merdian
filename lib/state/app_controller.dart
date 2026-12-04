@@ -33,6 +33,13 @@ class AppController extends ChangeNotifier {
   }
 
   final StorageService _storage;
+
+  /// 供页面复用的存储实例。
+  ///
+  /// 页面自己 `StorageService()` 会丢掉注入的 baseDir，
+  /// 测试里就会读到真实用户目录。统一从这里取，保证同一份数据源。
+  StorageService get storage => _storage;
+
   final SystemProxyManager _systemProxy;
   final SubscriptionFetcher _fetcher;
   final MacosTunHelper _macosTunHelper = MacosTunHelper();

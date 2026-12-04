@@ -193,12 +193,29 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
         await saveTemplates(builtIns);
         return builtIns;
       }
-      return templates;
+      // 已落盘的模板可能来自旧版本。新增的内置模板不会自动出现，
+      // 这里按 id 补齐缺失项，用户自建的模板原样保留。
+      return _mergeBuiltIns(templates);
     } catch (_) {
       final builtIns = SubscribeTemplateCatalog.builtIns;
       await saveTemplates(builtIns);
       return builtIns;
     }
+  }
+
+  /// 补齐缺失的内置模板，保留用户自建模板及其顺序。
+  Future<List<SubscribeTemplate>> _mergeBuiltIns(
+    List<SubscribeTemplate> stored,
+  ) async {
+    final existingIds = stored.map((t) => t.id).toSet();
+    final missing = SubscribeTemplateCatalog.builtIns
+        .where((t) => !existingIds.contains(t.id))
+        .toList();
+    if (missing.isEmpty) return stored;
+
+    final merged = <SubscribeTemplate>[...stored, ...missing];
+    await saveTemplates(merged);
+    return merged;
   }
 
   /// 原子写入模板列表，保留内置/自定义标记。
