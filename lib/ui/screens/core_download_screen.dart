@@ -30,10 +30,17 @@ class _CoreDownloadScreenState extends State<CoreDownloadScreen> {
   CoreReleaseSource? _source;
 
   bool _checking = false;
-  bool _downloading = false;
+
+  /// 正在下载的通道。null 表示空闲。
+  ///
+  /// 进度必须按通道区分：两条通道并排渲染，若共用一份进度状态，
+  /// 点 Release 下载时 Alpha 卡片也会跟着显示进度条。
+  CoreChannel? _downloadingChannel;
   CoreDownloadProgress? _progress;
   String? _error;
   String? _notice;
+
+  bool get _downloading => _downloadingChannel != null;
 
   @override
   void initState() {
@@ -123,7 +130,7 @@ class _CoreDownloadScreenState extends State<CoreDownloadScreen> {
     if (confirmed != true) return;
 
     setState(() {
-      _downloading = true;
+      _downloadingChannel = release.channel;
       _error = null;
       _notice = null;
       _progress = null;
@@ -149,7 +156,7 @@ class _CoreDownloadScreenState extends State<CoreDownloadScreen> {
     } finally {
       if (mounted) {
         setState(() {
-          _downloading = false;
+          _downloadingChannel = null;
           _progress = null;
         });
       }
@@ -218,27 +225,21 @@ class _CoreDownloadScreenState extends State<CoreDownloadScreen> {
             onOpenFolder: _installed == null ? null : _showPath,
           ),
           const SizedBox(height: 14),
-          _ChannelCard(
-            channel: CoreChannel.release,
-            release: _latest[CoreChannel.release],
-            installedVersion: _installed?.version ?? '',
-            downloader: widget.controller.coreDownloader,
-            busy: _downloading,
-            progress: _progress,
-            onDownload: _download,
-            onOpenUrl: _openUrl,
-          ),
-          const SizedBox(height: 12),
-          _ChannelCard(
-            channel: CoreChannel.alpha,
-            release: _latest[CoreChannel.alpha],
-            installedVersion: _installed?.version ?? '',
-            downloader: widget.controller.coreDownloader,
-            busy: _downloading,
-            progress: _progress,
-            onDownload: _download,
-            onOpenUrl: _openUrl,
-          ),
+          for (final channel in CoreChannel.values) ...[
+            _ChannelCard(
+              channel: channel,
+              release: _latest[channel],
+              installedVersion: _installed?.version ?? '',
+              downloader: widget.controller.coreDownloader,
+              // 进度只属于正在下载的那个通道，另一张卡保持常态。
+              busy: _downloadingChannel == channel,
+              blocked: _downloading && _downloadingChannel != channel,
+              progress: _downloadingChannel == channel ? _progress : null,
+              onDownload: _download,
+              onOpenUrl: _openUrl,
+            ),
+            if (channel != CoreChannel.values.last) const SizedBox(height: 12),
+          ],
           const SizedBox(height: 14),
           _SourceCard(
             controller: _repoCtrl,
@@ -511,13 +512,19 @@ class _ChannelCard extends StatelessWidget {
     required this.progress,
     required this.onDownload,
     required this.onOpenUrl,
+    this.blocked = false,
   });
 
   final CoreChannel channel;
   final CoreRelease? release;
   final String installedVersion;
   final CoreDownloadService downloader;
+  /// 本通道正在下载。
   final bool busy;
+
+  /// 另一条通道正在下载，本通道的下载按钮需禁用（核心目录只有一份）。
+  final bool blocked;
+
   final CoreDownloadProgress? progress;
   final void Function(CoreRelease) onDownload;
   final void Function(String) onOpenUrl;
@@ -627,9 +634,11 @@ class _ChannelCard extends StatelessWidget {
               runSpacing: 8,
               children: [
                 FilledButton.icon(
-                  onPressed: busy ? null : () => onDownload(rel),
+                  onPressed: busy || blocked ? null : () => onDownload(rel),
                   icon: const Icon(Icons.download_rounded, size: 16),
-                  label: const Text('下载安装'),
+                  label: Text(
+                    blocked ? '其他通道下载中' : '下载安装',
+                  ),
                   style: FilledButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     minimumSize: const Size(0, 34),
