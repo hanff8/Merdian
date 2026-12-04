@@ -73,6 +73,21 @@ if [[ -n "${JAVA_HOME:-}" ]]; then
   export JAVA_HOME
 fi
 
+# 把 SDK 路径钉进 local.properties。
+#
+# Flutter 每次构建都会重写这个文件，并用它自己探测到的 SDK 覆盖掉
+# 环境变量。本机 C 盘有个不完整的 SDK（缺 NDK），一旦被写进去，
+# Gradle 就会去联网下载 NDK 而不是用 E 盘现成的，白白多等几分钟。
+SDK_WIN_PATH="$(cygpath -w "${ANDROID_HOME}" 2>/dev/null || printf '%s' "${ANDROID_HOME}")"
+FLUTTER_WIN_PATH="$(cygpath -w "$(dirname "$(command -v flutter)")/.." 2>/dev/null || true)"
+LOCAL_PROPS="${ROOT_DIR}/android/local.properties"
+{
+  printf 'sdk.dir=%s\n' "${SDK_WIN_PATH//\\/\\\\}"
+  if [[ -n "${FLUTTER_WIN_PATH}" ]]; then
+    printf 'flutter.sdk=%s\n' "${FLUTTER_WIN_PATH//\\/\\\\}"
+  fi
+} > "${LOCAL_PROPS}"
+
 log "Gradle 用户目录: ${GRADLE_USER_HOME}"
 log "Android SDK:     ${ANDROID_HOME}"
 log "JAVA_HOME:       ${JAVA_HOME:-(系统默认)}"
