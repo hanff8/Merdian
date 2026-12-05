@@ -48,35 +48,51 @@ List<Map<String, dynamic>> userDnsRules(AppSettings settings) =>
     buildDnsRules(effectiveDnsRules(settings));
 
 /// 用户可编辑的路由规则（已按绕过开关与启用状态过滤）。
-List<Map<String, dynamic>> userRouteRules(AppSettings settings) =>
-    buildRouteRules(effectiveRouteRules(settings));
+///
+/// 「代理」动作写成当前生效配置里代理出站的**真实 tag**：导入的原生配置
+/// 往往不叫 `proxy`，写死 `outbound: proxy` 会留下悬空引用，内核 start 失败。
+List<Map<String, dynamic>> userRouteRules(
+  AppSettings settings, {
+  String? proxyTag,
+}) =>
+    buildRouteRules(
+      effectiveRouteRules(settings),
+      proxyTag: proxyTag ?? settings.effectiveRouteProxyOutboundTag,
+    );
 
 /// 路由规则的固定前缀，按「最具体 → 最宽泛」排列：
 /// sniff → hijack-dns → 私有网段直连 → Clash 模式。
 List<Map<String, dynamic>> routeRulePrelude(
   AppSettings settings, {
   required bool hasNodes,
+  String? proxyTag,
 }) {
+  final proxy = proxyTag ?? settings.effectiveRouteProxyOutboundTag;
   return <Map<String, dynamic>>[
     {'action': 'sniff'},
     {'protocol': 'dns', 'action': 'hijack-dns'},
     if (settings.bypassLanAndChina)
       {'ip_is_private': true, 'outbound': 'direct'},
     {'clash_mode': 'direct', 'outbound': 'direct'},
-    if (hasNodes) {'clash_mode': 'global', 'outbound': 'proxy'},
+    if (hasNodes) {'clash_mode': 'global', 'outbound': proxy},
   ];
 }
 
 /// DNS 规则的固定前缀：Clash 模式先于用户规则决定解析入口。
+///
+/// 服务器 tag 默认取设置里记录的真实 tag（导入配置时可能与约定名不同）；
+/// 显式传入时以参数为准（合成器生成的服务器 tag 由它自己决定）。
 List<Map<String, dynamic>> dnsRulePrelude(
   AppSettings settings, {
   required bool hasNodes,
-  String directTag = 'dns-direct',
-  String remoteTag = 'dns-remote',
+  String? directTag,
+  String? remoteTag,
 }) {
+  final direct = directTag ?? settings.effectiveDnsDirectServerTag;
+  final remote = remoteTag ?? settings.effectiveDnsRemoteServerTag;
   return <Map<String, dynamic>>[
-    {'clash_mode': 'direct', 'server': directTag},
-    if (hasNodes) {'clash_mode': 'global', 'server': remoteTag},
+    {'clash_mode': 'direct', 'server': direct},
+    if (hasNodes) {'clash_mode': 'global', 'server': remote},
   ];
 }
 
@@ -86,12 +102,14 @@ List<Map<String, dynamic>> dnsRulePrelude(
 String effectiveDnsFinal(
   AppSettings settings, {
   required bool hasNodes,
-  String directTag = 'dns-direct',
-  String remoteTag = 'dns-remote',
+  String? directTag,
+  String? remoteTag,
 }) {
-  if (!hasNodes) return directTag;
-  if (!settings.bypassLanAndChina && settings.dnsFinal == directTag) {
-    return remoteTag;
+  final direct = directTag ?? settings.effectiveDnsDirectServerTag;
+  final remote = remoteTag ?? settings.effectiveDnsRemoteServerTag;
+  if (!hasNodes) return direct;
+  if (!settings.bypassLanAndChina && settings.dnsFinal == direct) {
+    return remote;
   }
   return settings.dnsFinal;
 }
@@ -167,18 +185,23 @@ Map<String, dynamic> buildGeneratedDnsBlock(
   required String? proxyTag,
   bool requireExistingTags = false,
 }) {
+  // 服务器 tag 取设置里记录的真实 tag（精简合成与分组模板的默认值就是
+  // dns-direct / dns-remote / dns-local，输出不变）。
+  final directTag = settings.effectiveDnsDirectServerTag;
+  final remoteTag = settings.effectiveDnsRemoteServerTag;
+  final localTag = settings.effectiveDnsLocalServerTag;
   final servers = <Map<String, dynamic>>[
     // 不写 detour 到 direct：空的 direct 出站会被内核拒绝，
     // 不写 detour 时 DNS 默认就是直连出去，效果相同。
-    buildDnsServer(spec: settings.directDns, tag: 'dns-direct'),
+    buildDnsServer(spec: settings.directDns, tag: directTag),
     if (hasNodes)
       buildDnsServer(
         spec: settings.remoteDns,
-        tag: 'dns-remote',
+        tag: remoteTag,
         detour: proxyTag,
-        domainResolver: 'dns-direct',
+        domainResolver: directTag,
       ),
-    {'type': 'local', 'tag': 'dns-local'},
+    {'type': 'local', 'tag': localTag},
   ];
   final serverTags = <String>{
     for (final server in servers) server['tag'] as String,
@@ -186,7 +209,12 @@ Map<String, dynamic> buildGeneratedDnsBlock(
 
   final rules = <Map<String, dynamic>>[];
   for (final rule in <Map<String, dynamic>>[
-    ...dnsRulePrelude(settings, hasNodes: hasNodes),
+    ...dnsRulePrelude(
+      settings,
+      hasNodes: hasNodes,
+      directTag: directTag,
+      remoteTag: remoteTag,
+    ),
     ...userDnsRules(settings),
   ]) {
     if (!requireExistingTags || _dnsRuleTargetExists(rule, serverTags)) {
@@ -194,9 +222,14 @@ Map<String, dynamic> buildGeneratedDnsBlock(
     }
   }
 
-  var dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
+  var dnsFinal = effectiveDnsFinal(
+    settings,
+    hasNodes: hasNodes,
+    directTag: directTag,
+    remoteTag: remoteTag,
+  );
   if (requireExistingTags && !serverTags.contains(dnsFinal)) {
-    dnsFinal = 'dns-direct';
+    dnsFinal = directTag;
   }
 
   return {
@@ -222,8 +255,8 @@ Map<String, dynamic> buildGeneratedRouteBlock(
 }) {
   final rules = <Map<String, dynamic>>[];
   for (final rule in <Map<String, dynamic>>[
-    ...routeRulePrelude(settings, hasNodes: hasNodes),
-    ...userRouteRules(settings),
+    ...routeRulePrelude(settings, hasNodes: hasNodes, proxyTag: proxyTag),
+    ...userRouteRules(settings, proxyTag: proxyTag),
   ]) {
     final target = rule['outbound'];
     // sniff / hijack-dns 等动作规则没有出站目标，原样保留。
@@ -263,7 +296,9 @@ Map<String, dynamic> buildGeneratedRouteBlock(
   return {
     'auto_detect_interface': settings.routeAutoDetectInterface,
     // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
-    if (settings.dnsEnabled) 'default_domain_resolver': 'dns-direct',
+    // tag 取设置里的直连服务器名：导入配置后它可能不叫 dns-direct。
+    if (settings.dnsEnabled)
+      'default_domain_resolver': settings.effectiveDnsDirectServerTag,
     'rules': rules,
     'final': routeFinal,
   };
@@ -626,7 +661,7 @@ void _overlayDns(Map<String, dynamic> root, AppSettings settings) {
       if (server['tag'] is String) server['tag'] as String,
   };
   final rules = _asMapList(map['rules']);
-  final seen = <String>{for (final rule in rules) _canonical(rule)};
+  final seen = <String>{for (final rule in rules) canonicalJson(rule)};
 
   for (final rule in userDnsRules(settings)) {
     final server = rule['server'];
@@ -635,7 +670,7 @@ void _overlayDns(Map<String, dynamic> root, AppSettings settings) {
     if (server is String && server.isNotEmpty && !serverTags.contains(server)) {
       continue;
     }
-    if (seen.add(_canonical(rule))) rules.add(rule);
+    if (seen.add(canonicalJson(rule))) rules.add(rule);
   }
   map['rules'] = rules;
 
@@ -657,7 +692,7 @@ void _overlayRoute(Map<String, dynamic> root, AppSettings settings) {
   route['auto_detect_interface'] = settings.routeAutoDetectInterface;
 
   final rules = _asMapList(route['rules']);
-  final seen = <String>{for (final rule in rules) _canonical(rule)};
+  final seen = <String>{for (final rule in rules) canonicalJson(rule)};
   final outboundTags = <String>{
     for (final outbound in _asMapList(root['outbounds']))
       if (outbound['tag'] is String) outbound['tag'] as String,
@@ -668,7 +703,7 @@ void _overlayRoute(Map<String, dynamic> root, AppSettings settings) {
     if (target is String && target.isNotEmpty && !outboundTags.contains(target)) {
       continue;
     }
-    if (seen.add(_canonical(rule))) rules.add(rule);
+    if (seen.add(canonicalJson(rule))) rules.add(rule);
   }
   route['rules'] = rules;
 
@@ -692,16 +727,19 @@ List<Map<String, dynamic>> _asMapList(Object? value) {
       .toList();
 }
 
-String _canonical(Object? value) {
+/// 把任意 JSON 值归一化成可比较的字符串（键排序、紧凑编码）。
+///
+/// 规则去重与「这条规则是否等价于内置规则」的判断都靠它。
+String canonicalJson(Object? value) {
   if (value is Map) {
     final keys = value.keys.map((key) => key.toString()).toList()..sort();
     final joined = keys
-        .map((key) => '${jsonEncode(key)}:${_canonical(value[key])}')
+        .map((key) => '${jsonEncode(key)}:${canonicalJson(value[key])}')
         .join(',');
     return '{$joined}';
   }
   if (value is List) {
-    return '[${value.map(_canonical).join(',')}]';
+    return '[${value.map(canonicalJson).join(',')}]';
   }
   return jsonEncode(value);
 }

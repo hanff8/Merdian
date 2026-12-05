@@ -87,6 +87,10 @@ class AppSettings {
     this.routeFinal = 'proxy',
     this.routeAutoDetectInterface = true,
     this.overrideProfileDnsRoute = false,
+    this.routeProxyOutboundTag = defaultRouteProxyOutboundTag,
+    this.dnsRemoteServerTag = defaultDnsRemoteServerTag,
+    this.dnsDirectServerTag = defaultDnsDirectServerTag,
+    this.dnsLocalServerTag = defaultDnsLocalServerTag,
     List<RouteRule>? routeRules,
     this.substoreEnabled = false,
     this.substorePort = 3001,
@@ -135,6 +139,45 @@ class AppSettings {
   /// 路由规则一律丢弃，运行时配置完全由本页设置生成。
   final bool overrideProfileDnsRoute; // 默认 false
   final List<RouteRule> routeRules; // 默认内置规则
+
+  /// 「当前生效配置里对应角色的真实 tag」。
+  ///
+  /// 精简合成里这些角色固定叫 `proxy` / `dns-remote` / `dns-direct` /
+  /// `dns-local`；导入的原生配置往往不是。用户规则里「代理」动作如果一律
+  /// 写成 `outbound: proxy`，在导入配置里就是悬空引用，内核 start 直接失败。
+  /// 应用配置文件时由 [importDnsRouteFromConfig] 把这些字段填成真实 tag，
+  /// 规则构建统一读它们。空值一律回退到默认 tag。
+  final String routeProxyOutboundTag;
+  final String dnsRemoteServerTag;
+  final String dnsDirectServerTag;
+  final String dnsLocalServerTag;
+
+  /// 上述 tag 的默认值：精简合成与分组模板生成的配置固定使用这几个名字。
+  static const String defaultRouteProxyOutboundTag = 'proxy';
+  static const String defaultDnsRemoteServerTag = 'dns-remote';
+  static const String defaultDnsDirectServerTag = 'dns-direct';
+  static const String defaultDnsLocalServerTag = 'dns-local';
+
+  /// 实际生效的代理出站 tag（空则回退默认值）。
+  String get effectiveRouteProxyOutboundTag =>
+      routeProxyOutboundTag.trim().isEmpty
+          ? defaultRouteProxyOutboundTag
+          : routeProxyOutboundTag.trim();
+
+  /// 实际生效的远程 DNS 服务器 tag。
+  String get effectiveDnsRemoteServerTag => dnsRemoteServerTag.trim().isEmpty
+      ? defaultDnsRemoteServerTag
+      : dnsRemoteServerTag.trim();
+
+  /// 实际生效的直连 DNS 服务器 tag。
+  String get effectiveDnsDirectServerTag => dnsDirectServerTag.trim().isEmpty
+      ? defaultDnsDirectServerTag
+      : dnsDirectServerTag.trim();
+
+  /// 实际生效的本地 DNS 服务器 tag。
+  String get effectiveDnsLocalServerTag => dnsLocalServerTag.trim().isEmpty
+      ? defaultDnsLocalServerTag
+      : dnsLocalServerTag.trim();
 
   // Sub-Store 内嵌托管设置
   final bool substoreEnabled; // 是否启用 Sub-Store 集成
@@ -202,6 +245,10 @@ class AppSettings {
     String? routeFinal,
     bool? routeAutoDetectInterface,
     bool? overrideProfileDnsRoute,
+    String? routeProxyOutboundTag,
+    String? dnsRemoteServerTag,
+    String? dnsDirectServerTag,
+    String? dnsLocalServerTag,
     List<RouteRule>? routeRules,
     bool? substoreEnabled,
     int? substorePort,
@@ -240,6 +287,11 @@ class AppSettings {
           routeAutoDetectInterface ?? this.routeAutoDetectInterface,
       overrideProfileDnsRoute:
           overrideProfileDnsRoute ?? this.overrideProfileDnsRoute,
+      routeProxyOutboundTag:
+          routeProxyOutboundTag ?? this.routeProxyOutboundTag,
+      dnsRemoteServerTag: dnsRemoteServerTag ?? this.dnsRemoteServerTag,
+      dnsDirectServerTag: dnsDirectServerTag ?? this.dnsDirectServerTag,
+      dnsLocalServerTag: dnsLocalServerTag ?? this.dnsLocalServerTag,
       routeRules: routeRules ?? this.routeRules,
       substoreEnabled: substoreEnabled ?? this.substoreEnabled,
       substorePort: substorePort ?? this.substorePort,
@@ -279,6 +331,10 @@ class AppSettings {
       'routeFinal': routeFinal,
       'routeAutoDetectInterface': routeAutoDetectInterface,
       'overrideProfileDnsRoute': overrideProfileDnsRoute,
+      'routeProxyOutboundTag': routeProxyOutboundTag,
+      'dnsRemoteServerTag': dnsRemoteServerTag,
+      'dnsDirectServerTag': dnsDirectServerTag,
+      'dnsLocalServerTag': dnsLocalServerTag,
       'routeRules': routeRules.map((r) => r.toJson()).toList(),
       'substoreEnabled': substoreEnabled,
       'substorePort': substorePort,
@@ -324,6 +380,14 @@ class AppSettings {
           (json['routeAutoDetectInterface'] as bool?) ?? true,
       overrideProfileDnsRoute:
           (json['overrideProfileDnsRoute'] as bool?) ?? false,
+      routeProxyOutboundTag: (json['routeProxyOutboundTag'] as String?) ??
+          defaultRouteProxyOutboundTag,
+      dnsRemoteServerTag: (json['dnsRemoteServerTag'] as String?) ??
+          defaultDnsRemoteServerTag,
+      dnsDirectServerTag: (json['dnsDirectServerTag'] as String?) ??
+          defaultDnsDirectServerTag,
+      dnsLocalServerTag: (json['dnsLocalServerTag'] as String?) ??
+          defaultDnsLocalServerTag,
       routeRules: _parseRouteRules(json['routeRules']),
       substoreEnabled: (json['substoreEnabled'] as bool?) ?? false,
       substorePort: (json['substorePort'] as num?)?.toInt() ?? 3001,

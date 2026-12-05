@@ -925,4 +925,111 @@ void main() {
       expect(resolveDnsDetour(null, outbounds), isNull);
     });
   });
+
+  group('真实出站 / DNS server tag', () {
+    test('userRouteRules 的代理动作写设置的 routeProxyOutboundTag', () {
+      const settings = AppSettings(
+        routeProxyOutboundTag: '我的节点',
+        routeRules: [
+          RouteRule(
+            id: 'r',
+            name: 'r',
+            domainSuffixes: ['a.example'],
+            action: RouteRuleAction.proxy,
+          ),
+        ],
+      );
+      expect(userRouteRules(settings).single['outbound'], '我的节点');
+      // 显式传入的 tag 优先（分组模板要用自己的 connect）。
+      expect(userRouteRules(settings, proxyTag: 'connect').single['outbound'],
+          'connect');
+      // 默认设置仍然写 proxy，精简合成输出不变。
+      const plain = AppSettings(
+        routeRules: [
+          RouteRule(
+            id: 'r',
+            name: 'r',
+            domainSuffixes: ['a.example'],
+            action: RouteRuleAction.proxy,
+          ),
+        ],
+      );
+      expect(userRouteRules(plain).single['outbound'], 'proxy');
+    });
+
+    test('前缀与最终 DNS 出口读设置里的真实 tag', () {
+      const settings = AppSettings(
+        dnsRemoteServerTag: '远程DNS',
+        dnsDirectServerTag: '直连DNS',
+        dnsLocalServerTag: '本地DNS',
+        dnsFinal: '直连DNS',
+        bypassLanAndChina: false,
+      );
+      final dnsPrelude = dnsRulePrelude(settings, hasNodes: true);
+      expect(dnsPrelude.first['server'], '直连DNS');
+      expect(dnsPrelude.last['server'], '远程DNS');
+
+      final routePrelude = routeRulePrelude(settings, hasNodes: true);
+      expect(routePrelude.last['outbound'], 'proxy');
+      expect(
+        routeRulePrelude(settings, hasNodes: true, proxyTag: 'connect').last[
+            'outbound'],
+        'connect',
+      );
+
+      // 关闭绕过开关时，直连 DNS 兜底被换到远程 DNS（用真实 tag 比较）。
+      expect(
+        effectiveDnsFinal(settings, hasNodes: true),
+        '远程DNS',
+      );
+      expect(
+        effectiveDnsFinal(settings, hasNodes: false),
+        '直连DNS',
+      );
+
+      // 生成的 DNS 块与 route 块同样使用真实 tag。
+      final dns = buildGeneratedDnsBlock(
+        settings,
+        hasNodes: true,
+        proxyTag: 'connect',
+      );
+      expect(
+        (dns['servers'] as List).map((s) => s['tag']),
+        ['直连DNS', '远程DNS', '本地DNS'],
+      );
+      expect(dns['final'], '远程DNS');
+      final route = buildGeneratedRouteBlock(
+        settings,
+        hasNodes: true,
+        proxyTag: 'connect',
+      );
+      expect(route['default_domain_resolver'], '直连DNS');
+    });
+
+    test('默认设置下精简合成输出逐字节不变', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _profile(),
+          settings: const AppSettings(),
+        ),
+      );
+      expect(
+        (cfg['dns'] as Map)['servers'],
+        [
+          {'type': 'udp', 'tag': 'dns-direct', 'server': '223.5.5.5'},
+          {
+            'type': 'https',
+            'tag': 'dns-remote',
+            'server': '1.1.1.1',
+            'path': '/dns-query',
+            'tls': {'enabled': true, 'server_name': 'cloudflare-dns.com'},
+            'detour': 'proxy',
+          },
+          {'type': 'local', 'tag': 'dns-local'},
+        ],
+      );
+      expect((cfg['route'] as Map)['final'], 'proxy');
+      expect((cfg['route'] as Map)['default_domain_resolver'], 'dns-direct');
+    });
+  });
 }

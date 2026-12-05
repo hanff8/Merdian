@@ -144,22 +144,27 @@ class BuiltinTemplate {
     // ---- DNS ------------------------------------------------------------
     // 与精简合成共用 DNS server 构造：国内 UDP 直连、国外 DoH 走代理。
     // DoH 的 SNI 处理见 config_policy.buildDnsServer。
+    // 服务器 tag 取设置里记录的真实 tag：导入配置后可能是任意名字，
+    // 默认值仍是 dns-direct / dns-remote / dns-local，输出不变。
+    final dnsDirectTag = settings.effectiveDnsDirectServerTag;
+    final dnsRemoteTag = settings.effectiveDnsRemoteServerTag;
+    final dnsLocalTag = settings.effectiveDnsLocalServerTag;
     final dnsServers = <Map<String, dynamic>>[
       // 不写 detour: 'direct'：上面的 direct 出站没有任何拨号选项，
       // sing-box 会拒绝「detour to an empty direct outbound」。不写 detour
       // 时 DNS 默认就是直连出去，效果相同。
       buildDnsServer(
         spec: settings.directDns,
-        tag: 'dns-direct',
+        tag: dnsDirectTag,
       ),
       if (hasNodes)
         buildDnsServer(
           spec: settings.remoteDns,
-          tag: 'dns-remote',
+          tag: dnsRemoteTag,
           detour: 'connect',
-          domainResolver: 'dns-direct',
+          domainResolver: dnsDirectTag,
         ),
-      {'type': 'local', 'tag': 'dns-local'},
+      {'type': 'local', 'tag': dnsLocalTag},
     ];
 
     // 应用分组域名先于通用规则：保证解锁/原生 IP 判定走远程解析。
@@ -176,24 +181,26 @@ class BuiltinTemplate {
     final routeRules = <Map<String, dynamic>>[
       // 应用规则与国内直连之前。这样全局模式下仍然尊重应用分组，
       // 规则模式下国内流量也不会被误送进代理。
-      for (final rule in routeRulePrelude(settings, hasNodes: hasNodes))
-        rule['outbound'] == 'proxy' ? {...rule, 'outbound': 'connect'} : rule,
+      // 分组模板自己的代理出站叫 connect，前缀里的 Clash 全局模式规则
+      // 必须直接落到它，而不是设置里记录的真实 tag（那是运行配置的出站）。
+      ...routeRulePrelude(settings, hasNodes: hasNodes, proxyTag: 'connect'),
       // 应用分组：域名命中即交给对应出站
       for (final app in apps)
         {'domain_suffix': app.domains, 'outbound': 'app-${app.id}'},
       // 用户在「路由与 DNS」页编辑的结构化规则（默认含国内域名直连）。
       // 分组模板没有 proxy，用户规则的代理动作统一落到 connect。
-      ...userRouteRules(settings).map(
-        (rule) => rule['outbound'] == 'proxy'
-            ? {...rule, 'outbound': 'connect'}
-            : rule,
-      ),
+      ...userRouteRules(settings, proxyTag: 'connect'),
       // 国内 CIDR 兜底：只在国内直连开启时加入。
       if (settings.bypassLanAndChina)
         {'ip_cidr': _chinaCidrs, 'outbound': 'direct'},
     ];
 
-    final dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
+    final dnsFinal = effectiveDnsFinal(
+      settings,
+      hasNodes: hasNodes,
+      directTag: dnsDirectTag,
+      remoteTag: dnsRemoteTag,
+    );
     // 分组模板的兜底固定走 final 选择器；直连模式由 clash_mode 规则处理。
     const routeFinal = 'final';
 
@@ -212,7 +219,7 @@ class BuiltinTemplate {
       'route': {
         'auto_detect_interface': settings.routeAutoDetectInterface,
         // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
-        if (settings.dnsEnabled) 'default_domain_resolver': 'dns-direct',
+        if (settings.dnsEnabled) 'default_domain_resolver': dnsDirectTag,
         'rules': routeRules,
         'final': routeFinal,
       },

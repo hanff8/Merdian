@@ -423,7 +423,13 @@ List<Map<String, dynamic>> buildDnsRules(List<DnsRule> rules) {
 ///
 /// sniff / hijack-dns become `action` rules; everything else gets a matcher
 /// plus either an `outbound` (proxy/direct) or an `action: 'reject'`.
-List<Map<String, dynamic>> buildRouteRules(List<RouteRule> rules) {
+///
+/// [proxyTag] 是「代理」动作要写出的出站 tag。精简配置里就是 `proxy`，
+/// 导入的原生配置里可能是任意名字（见 `AppSettings.routeProxyOutboundTag`）。
+List<Map<String, dynamic>> buildRouteRules(
+  List<RouteRule> rules, {
+  String proxyTag = 'proxy',
+}) {
   final out = <Map<String, dynamic>>[];
   for (final rule in rules) {
     if (!rule.enabled) continue;
@@ -465,7 +471,7 @@ List<Map<String, dynamic>> buildRouteRules(List<RouteRule> rules) {
 
     switch (rule.action) {
       case RouteRuleAction.proxy:
-        entry['outbound'] = 'proxy';
+        entry['outbound'] = proxyTag;
       case RouteRuleAction.direct:
         entry['outbound'] = 'direct';
       case RouteRuleAction.reject:
