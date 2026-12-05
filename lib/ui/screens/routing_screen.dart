@@ -5,16 +5,19 @@ import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
 import '../widgets/merdian_components.dart';
+import '../widgets/route_config_editor.dart';
 
 /// DNS 与路由的集中配置页。
 ///
-/// 包含四个 tab：
+/// 包含五个 tab：
 ///   1. DNS 设置   —— 总开关、最终 DNS、独立缓存、远程/直连 DNS
 ///   2. DNS 规则   —— 结构化规则卡片（启用 / 编辑 / 删除 / 排序 / 恢复默认）
 ///   3. 路由策略   —— 最终出站、自动探测出口网卡
 ///   4. 路由规则   —— 结构化规则卡片（启用 / 编辑 / 删除 / 排序 / 恢复默认）
+///   5. 路由编辑   —— 「模板与部署」生成的配置草稿中，策略组与 route.rules 编辑
 ///
-/// 所有持久化都通过 [AppController.updateSettings] 完成；本页不直接写 storage。
+/// 前四个 tab 的持久化都通过 [AppController.updateSettings] 完成，本页不直接写
+/// storage；「路由编辑」直接修改与「模板与部署」共享的配置草稿。
 class RoutingScreen extends StatefulWidget {
   const RoutingScreen({super.key, required this.controller});
 
@@ -31,6 +34,7 @@ class _RoutingScreenState extends State<RoutingScreen>
     'DNS 规则',
     '路由策略',
     '路由规则',
+    '路由编辑',
   ];
 
   late final TabController _tabController;
@@ -38,7 +42,7 @@ class _RoutingScreenState extends State<RoutingScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
   }
 
   @override
@@ -221,6 +225,9 @@ class _RoutingScreenState extends State<RoutingScreen>
               _buildDnsRulesTab(),
               _buildRouteStrategyTab(),
               _buildRouteRulesTab(),
+              RouteConfigEditor(
+                controller: widget.controller.templateConfig.controller,
+              ),
             ],
           ),
         ),

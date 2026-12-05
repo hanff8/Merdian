@@ -20,6 +20,7 @@ import '../core/storage/storage_service.dart';
 import '../core/substore/substore_service.dart';
 import '../core/system_proxy/system_proxy_manager.dart';
 import '../core/tun/macos_tun_helper.dart';
+import 'template_config_store.dart';
 
 class AppController extends ChangeNotifier {
   AppController({
@@ -39,6 +40,11 @@ class AppController extends ChangeNotifier {
   /// 页面自己 `StorageService()` 会丢掉注入的 baseDir，
   /// 测试里就会读到真实用户目录。统一从这里取，保证同一份数据源。
   StorageService get storage => _storage;
+
+  /// 「模板与部署」生成、以及「路由与 DNS · 路由编辑」共同维护的配置草稿。
+  ///
+  /// 两页共用同一个 [TextEditingController]，因此切换页面不会丢失编辑。
+  final TemplateConfigStore templateConfig = TemplateConfigStore();
 
   final SystemProxyManager _systemProxy;
   final SubscriptionFetcher _fetcher;
@@ -1378,6 +1384,7 @@ class AppController extends ChangeNotifier {
       );
     }
     unawaited(_substore.dispose());
+    templateConfig.dispose();
     super.dispose();
   }
 }
