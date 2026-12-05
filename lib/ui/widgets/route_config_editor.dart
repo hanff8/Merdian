@@ -726,6 +726,18 @@ class _RuleDialogState extends State<_RuleDialog> {
   late final TextEditingController _valueController;
   String? _outbound;
 
+  /// 官方英文动作；`route` 用 outbound 表达，其余写入 `action`。
+  static const List<String> _actions = [
+    'route',
+    'route-options',
+    'bypass',
+    'reject',
+    'hijack-dns',
+    'sniff',
+    'resolve',
+  ];
+  late String _action;
+
   @override
   void initState() {
     super.initState();
@@ -748,6 +760,10 @@ class _RuleDialogState extends State<_RuleDialog> {
     );
     final ob = rule == null ? null : ruleOutbound(rule);
     _outbound = ob ?? (widget.tags.isNotEmpty ? widget.tags.first : null);
+    final rawAction = rule?['action'];
+    _action = rawAction is String && _actions.contains(rawAction)
+        ? rawAction
+        : 'route';
   }
 
   @override
@@ -775,6 +791,26 @@ class _RuleDialogState extends State<_RuleDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(
+              '动作 action',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: mc.inkSecondary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            DropdownButtonFormField<String>(
+              initialValue: _action,
+              items: [
+                for (final action in _actions)
+                  DropdownMenuItem(value: action, child: Text(action)),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _action = v);
+              },
+            ),
+            const SizedBox(height: 12),
             Text(
               '匹配类型',
               style: TextStyle(
@@ -841,7 +877,16 @@ class _RuleDialogState extends State<_RuleDialog> {
               rule[_matchKey] =
                   scalarKeys.contains(_matchKey) ? values.first : values;
             }
-            if (_outbound != null) rule['outbound'] = _outbound;
+            // `route` 用 outbound 表达（sing-box 默认省略 action 字段）；
+            // 其余动作写出官方英文 action，bypass 可附带 outbound。
+            if (_action == 'route') {
+              if (_outbound != null) rule['outbound'] = _outbound;
+            } else {
+              rule['action'] = _action;
+              if (_action == 'bypass' && _outbound != null) {
+                rule['outbound'] = _outbound;
+              }
+            }
             Navigator.of(context).pop(rule);
           },
           child: const Text('保存'),

@@ -46,7 +46,8 @@ void main() {
       // Default route rules contain the CN-domain-direct split (editable).
       final routes = DnsRouteDefaults.routeRules();
       final cnRule = routes.firstWhere((r) => r.id == 'route-cn-direct');
-      expect(cnRule.action, RouteRuleAction.direct);
+      expect(cnRule.action, RouteRuleAction.route);
+      expect(cnRule.outbound, 'direct');
       expect(cnRule.domainSuffixes, contains('.cn'));
       expect(cnRule.domainSuffixes, contains('qq.com'));
       expect(cnRule.enabled, isTrue);
@@ -129,7 +130,7 @@ void main() {
       expect(restored.routeFinal, 'direct');
       expect(restored.routeAutoDetectInterface, isFalse);
       expect(restored.dnsRules.single.domainSuffixes, ['.test']);
-      expect(restored.dnsRules.single.action, DnsRuleAction.routeServer);
+      expect(restored.dnsRules.single.action, DnsRuleAction.route);
       expect(restored.routeRules.single.action, RouteRuleAction.reject);
       expect(restored.routeRules.single.domainKeywords, ['ads']);
     });
@@ -150,7 +151,8 @@ void main() {
             id: 'cn',
             name: 'CN',
             domainSuffixes: ['.cn'],
-            action: RouteRuleAction.direct,
+            action: RouteRuleAction.route,
+            outbound: 'direct',
           ),
         ],
       );

@@ -60,7 +60,13 @@ void main() {
           'route': {
             'rules': [
               {'domain_suffix': ['ok.example'], 'outbound': 'node'},
-              {'network': 'udp', 'outbound': 'node'},
+              // type: logical 是界面无法表达的逻辑规则。
+              {
+                'type': 'logical',
+                'mode': 'and',
+                'rules': <Map<String, dynamic>>[],
+                'outbound': 'node',
+              },
             ],
             'final': 'node',
           },
@@ -380,11 +386,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('geosite'), findsNothing);
-    // 动作只剩「指定服务器」「拒绝解析」两个 chip。
-    expect(find.widgetWithText(ChoiceChip, '指定服务器'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '拒绝解析'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '路由到服务器'), findsNothing);
-    expect(find.widgetWithText(ChoiceChip, '直连'), findsNothing);
+    // 动作直接展示 sing-box 官方英文枚举，不翻译成中文。
+    expect(find.widgetWithText(ChoiceChip, 'route'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'route-options'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'reject'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'predefined'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'evaluate'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, 'respond'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '指定服务器'), findsNothing);
+    expect(find.widgetWithText(ChoiceChip, '拒绝解析'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 
@@ -416,9 +426,23 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('geoip'), findsNothing);
-    expect(find.widgetWithText(ChoiceChip, '代理'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '直连'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, '拒绝'), findsOneWidget);
+    // 7 种官方英文动作全部可选。
+    for (final action in const [
+      'route',
+      'route-options',
+      'bypass',
+      'reject',
+      'hijack-dns',
+      'sniff',
+      'resolve',
+    ]) {
+      expect(
+        find.widgetWithText(ChoiceChip, action),
+        findsOneWidget,
+        reason: '缺少动作 $action',
+      );
+    }
+    expect(find.widgetWithText(ChoiceChip, '代理'), findsNothing);
     expect(find.widgetWithText(ChoiceChip, '阻断'), findsNothing);
     expect(tester.takeException(), isNull);
   });

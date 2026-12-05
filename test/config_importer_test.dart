@@ -269,7 +269,7 @@ void main() {
   });
 
   group('无法表达的规则', () {
-    test('带 type: host 的 DNS 规则进 unsupported，而不是丢失', () {
+    test('带 type: host 的 DNS 规则进 unsupported，可表达的新字段正常导入', () {
       final config = {
         'outbounds': [
           {'type': 'direct', 'tag': 'direct'},
@@ -295,7 +295,7 @@ void main() {
             },
             // 可以表达：正常映射。
             {'domain_suffix': ['ok.example'], 'server': 'dns-direct'},
-            // DnsRule 没有 rewrite_ttl / client_subnet。
+            // rewrite_ttl 现在有对应字段，正常导入。
             {
               'domain_suffix': ['ttl.example'],
               'server': 'dns-direct',
@@ -308,14 +308,13 @@ void main() {
 
       final result = importDnsRouteFromConfig(config, const AppSettings());
 
-      expect(result.unsupportedDnsRules.length, 2);
+      expect(result.unsupportedDnsRules.length, 1);
       expect(
-        result.unsupportedDnsRules.map((r) => (r['domain_suffix'] as List).first),
-        containsAll(['pinned.example', 'ttl.example']),
+        result.unsupportedDnsRules.first['domain_suffix'],
+        ['pinned.example'],
       );
       // 原始条目完整保留（运行时仍按原配置生效）。
       expect(result.unsupportedDnsRules.first['type'], 'host');
-      expect(result.unsupportedDnsRules.last['rewrite_ttl'], 60);
       // 能表达的规则仍然进了 GUI。
       expect(
         result.settings.dnsRules.any(
@@ -323,6 +322,10 @@ void main() {
         ),
         isTrue,
       );
+      final ttlRule = result.settings.dnsRules.firstWhere(
+        (r) => r.domainSuffixes.contains('ttl.example'),
+      );
+      expect(ttlRule.rewriteTtl, 60);
       expect(
         result.settings.dnsRules.any(
           (r) => r.domainSuffixes.contains('pinned.example'),
@@ -331,22 +334,42 @@ void main() {
       );
     });
 
-    test('路由规则里的 network / 其它 action 进 unsupported', () {
+    test('逻辑规则进 unsupported；network / sniff 匹配条件正常导入', () {
       final config = {
         'outbounds': [
           {'type': 'direct', 'tag': 'direct'},
         ],
         'route': {
           'rules': [
+            // type: logical 是 DnsRule / RouteRule 都没有的字段。
+            {
+              'type': 'logical',
+              'mode': 'and',
+              'rules': <Map<String, dynamic>>[],
+              'outbound': 'direct',
+            },
             {'network': 'udp', 'outbound': 'direct'},
             {'domain_suffix': ['ok.example'], 'outbound': 'direct'},
-            {'domain_suffix': ['sniff.example'], 'action': 'sniff', 'inbound': ['x']},
+            {
+              'domain_suffix': ['sniff.example'],
+              'action': 'sniff',
+              'inbound': ['x'],
+            },
           ],
           'final': 'direct',
         },
       };
       final result = importDnsRouteFromConfig(config, const AppSettings());
-      expect(result.unsupportedRouteRules.length, 2);
+      expect(result.unsupportedRouteRules.length, 1);
+      expect(result.unsupportedRouteRules.first['type'], 'logical');
+      final networkRule = result.settings.routeRules
+          .firstWhere((r) => r.networks.contains('udp'));
+      expect(networkRule.networks, ['udp']);
+      expect(networkRule.action, RouteRuleAction.route);
+      final sniffRule = result.settings.routeRules.firstWhere(
+        (r) => r.action == RouteRuleAction.sniff,
+      );
+      expect(sniffRule.inboundTags, ['x']);
       expect(
         result.settings.routeRules.any(
           (r) => r.domainSuffixes.contains('ok.example'),
@@ -617,7 +640,8 @@ void main() {
             id: 'r',
             name: 'r',
             domainSuffixes: ['a.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
         proxyTag: settings.effectiveRouteProxyOutboundTag,
