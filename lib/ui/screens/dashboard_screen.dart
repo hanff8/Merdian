@@ -1,16 +1,18 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/models/app_settings.dart';
 import '../../core/models/telemetry_snapshot.dart';
+import '../../core/net/outbound_ip_detector.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
 import '../widgets/merdian_components.dart';
 import '../widgets/traffic_oscilloscope.dart';
 
-/// 首页总览。布局参考 Clash Verge Rev：左侧环形吞吐大卡 + 右侧快捷开关与
-/// 当前出站，下方为实时流量与出站节点。
+/// 首页总览：主控双联舱（环形吞吐 + 快捷开关）、运行遥测指标矩阵，
+/// 以及实时流量波形与出站节点 IP 检测。
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({
     super.key,
@@ -72,18 +74,717 @@ class DashboardScreen extends StatelessWidget {
             },
           ),
           const SizedBox(height: 14),
-          TrafficOscilloscope(
-            samples: controller.trafficHistory,
-            currentDownBps: controller.currentDownBps,
-            currentUpBps: controller.currentUpBps,
-            totalDownBytes: controller.sessionDownloadBytes,
-            totalUpBytes: controller.sessionUploadBytes,
-            activeConnectionsCount: controller.connections.length,
-          ),
+          _TelemetryMatrix(controller: controller),
           const SizedBox(height: 14),
-          _QuickNodesDeck(controller: controller, onOpenNodes: onOpenNodes),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final oscilloscope = TrafficOscilloscope(
+                samples: controller.trafficHistory,
+                currentDownBps: controller.currentDownBps,
+                currentUpBps: controller.currentUpBps,
+                totalDownBytes: controller.sessionDownloadBytes,
+                totalUpBytes: controller.sessionUploadBytes,
+                activeConnectionsCount: controller.activeConnectionsCount,
+              );
+              final ipCard = _OutboundIpCard(controller: controller);
+
+              // 超宽桌面端左右并排：波形 flex 7、IP 检测 flex 5。
+              if (constraints.maxWidth >= 1040) {
+                return SizedBox(
+                  height: 372,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(flex: 7, child: oscilloscope),
+                      const SizedBox(width: 14),
+                      Expanded(flex: 5, child: ipCard),
+                    ],
+                  ),
+                );
+              }
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  oscilloscope,
+                  const SizedBox(height: 14),
+                  ipCard,
+                ],
+              );
+            },
+          ),
           const SizedBox(height: 12),
           _FooterPills(controller: controller),
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 运行遥测指标矩阵（7 项核心统计）
+// -----------------------------------------------------------------------------
+
+class _TelemetryMatrix extends StatelessWidget {
+  const _TelemetryMatrix({required this.controller});
+
+  final AppController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final settings = controller.settings;
+
+    final cards = <Widget>[
+      _MetricCard(
+        icon: Icons.memory_rounded,
+        title: '内存占用',
+        accent: mc.accent,
+        value: formatBytes(controller.coreMemoryBytes),
+        valueLabel: '内核内存',
+        footer: _metricLine(
+          context,
+          '应用内存 ${formatBytes(controller.appMemoryBytes)}',
+        ),
+      ),
+      _MetricCard(
+        icon: Icons.swap_horiz_rounded,
+        title: '连接与请求',
+        accent: mc.signalUp,
+        value: '${controller.activeConnectionsCount}',
+        valueLabel: '连接个数',
+        footer: _metricLine(
+          context,
+          '总计请求 ${_formatCount(controller.totalRequests)}',
+        ),
+      ),
+      _MetricCard(
+        icon: Icons.dns_outlined,
+        title: 'DNS 解析',
+        accent: mc.warning,
+        value: _formatCount(controller.totalDnsQueries),
+        valueLabel: 'DNS 查询',
+        footer: _metricLine(
+          context,
+          settings.dnsEnabled ? '自定义 DNS 已启用' : 'DNS 直连',
+        ),
+      ),
+      _MetricCard(
+        icon: Icons.speed_rounded,
+        title: '流量统计',
+        accent: mc.accentEnd,
+        value: formatBytes(controller.totalSessionTrafficBytes),
+        valueLabel: '总计流量',
+        footer: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _metricLine(
+              context,
+              '↓ 累计下行 ${formatBytes(controller.sessionDownloadBytes)}',
+            ),
+            _metricLine(
+              context,
+              '↑ 累计上行 ${formatBytes(controller.sessionUploadBytes)}',
+            ),
+            _metricLine(context, '上下行峰值'),
+            _metricLine(
+              context,
+              '↓${_compactRate(controller.peakDownBps)} '
+              '↑${_compactRate(controller.peakUpBps)}',
+              color: mc.inkSecondary,
+            ),
+          ],
+        ),
+      ),
+    ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final columns = width >= 900 ? 4 : 2;
+        const gap = 12.0;
+        final cardWidth = (width - gap * (columns - 1)) / columns;
+        // 固定高度保证 4 列 / 2×2 两种布局卡片对齐；126 足够容纳
+        // 「流量统计」卡的四行副信息而不溢出。
+        const cardHeight = 126.0;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final card in cards)
+              SizedBox(
+                width: cardWidth,
+                height: cardHeight,
+                child: card,
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  static Widget _metricLine(
+    BuildContext context,
+    String text, {
+    Color? color,
+  }) {
+    final mc = context.mc;
+    return Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: MerdianTheme.tabular(
+        size: 9.5,
+        weight: FontWeight.w500,
+        color: color ?? mc.inkMuted,
+      ),
+    );
+  }
+}
+
+class _MetricCard extends StatelessWidget {
+  const _MetricCard({
+    required this.icon,
+    required this.title,
+    required this.accent,
+    required this.value,
+    required this.valueLabel,
+    required this.footer,
+  });
+
+  final IconData icon;
+  final String title;
+  final Color accent;
+  final String value;
+  final String valueLabel;
+  final Widget footer;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: mc.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: mc.borderSubtle),
+        boxShadow: MerdianTheme.cardShadowFor(mc),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 13, color: accent),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: mc.inkSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Spacer(),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Text(
+                valueLabel,
+                maxLines: 1,
+                style: TextStyle(fontSize: 10, color: mc.inkMuted),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: MerdianTheme.mono(
+                    size: 17,
+                    weight: FontWeight.w600,
+                    color: mc.inkPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          footer,
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 出站节点 IP 检测
+// -----------------------------------------------------------------------------
+
+class _OutboundIpCard extends StatefulWidget {
+  const _OutboundIpCard({required this.controller});
+
+  final AppController controller;
+
+  @override
+  State<_OutboundIpCard> createState() => _OutboundIpCardState();
+}
+
+class _OutboundIpCardState extends State<_OutboundIpCard> {
+  bool _masked = false;
+
+  Future<void> _copyIp() async {
+    final info = widget.controller.outboundIpInfo;
+    if (info == null) return;
+    await Clipboard.setData(ClipboardData(text: info.ip));
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(content: Text('已复制出口 IP')),
+    );
+  }
+
+  Widget _buildHeader(
+    BuildContext context, {
+    required bool compact,
+    required OutboundIpInfo? info,
+    required bool detecting,
+  }) {
+    final mc = context.mc;
+    final controller = widget.controller;
+    return Row(
+      children: [
+        Container(
+          width: 26,
+          height: 26,
+          decoration: BoxDecoration(
+            color: mc.accent.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          alignment: Alignment.center,
+          child: Icon(Icons.radar_rounded, size: 15, color: mc.accent),
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            '出站节点 IP 检测',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: mc.inkPrimary,
+            ),
+          ),
+        ),
+        if (compact)
+          IconButton(
+            tooltip:
+                detecting ? '检测中' : (info == null ? '检测 IP' : '重新检测'),
+            visualDensity: VisualDensity.compact,
+            onPressed: detecting ? null : controller.detectOutboundIp,
+            icon: detecting
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 1.8),
+                  )
+                : Icon(
+                    Icons.travel_explore_rounded,
+                    size: 18,
+                    color: mc.accent,
+                  ),
+          )
+        else
+          OutlinedButton.icon(
+            onPressed: detecting ? null : controller.detectOutboundIp,
+            icon: detecting
+                ? const SizedBox(
+                    width: 13,
+                    height: 13,
+                    child: CircularProgressIndicator(strokeWidth: 1.8),
+                  )
+                : const Icon(Icons.travel_explore_rounded, size: 15),
+            label: Text(
+              detecting ? '检测中…' : (info == null ? '检测 IP' : '重新检测'),
+              style: const TextStyle(fontSize: 12),
+            ),
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              minimumSize: const Size(0, 32),
+            ),
+          ),
+        IconButton(
+          tooltip: _masked ? '显示完整 IP' : '隐藏 IP',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => setState(() => _masked = !_masked),
+          icon: Icon(
+            _masked ? Icons.visibility_off_rounded : Icons.visibility_rounded,
+            size: 17,
+            color: mc.inkSecondary,
+          ),
+        ),
+        IconButton(
+          tooltip: '复制 IP',
+          visualDensity: VisualDensity.compact,
+          onPressed: info == null ? null : _copyIp,
+          icon: Icon(
+            Icons.copy_rounded,
+            size: 16,
+            color: info == null ? mc.inkMuted : mc.inkSecondary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final controller = widget.controller;
+    final info = controller.outboundIpInfo;
+    final detecting = controller.isDetectingOutboundIp;
+    final connected = controller.isConnected;
+    final tag = controller.currentPrimaryOutboundTag;
+
+    final compactHeader = MediaQuery.sizeOf(context).width < 420;
+    final header = _buildHeader(
+      context,
+      compact: compactHeader,
+      info: info,
+      detecting: detecting,
+    );
+
+    final badges = Wrap(
+      spacing: 8,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        MerdianPill(
+          icon: Icons.bolt_rounded,
+          text: tag,
+          fg: connected ? mc.signalUp : mc.inkMuted,
+          bg: connected ? mc.signalUpSoft : mc.surfaceRecessed,
+        ),
+        if (controller.isOutboundIpStale)
+          MerdianPill(
+            icon: Icons.sync_problem_rounded,
+            text: '节点已切换，建议重新检测',
+            fg: mc.warning,
+            bg: mc.warningSoft,
+          ),
+      ],
+    );
+
+    final body = info != null
+        ? _DetectedIpView(
+            info: info,
+            masked: _masked,
+            mixedPort: controller.settings.mixedPort,
+          )
+        : _EmptyIpView(
+            connected: connected,
+            error: controller.outboundIpError,
+            mixedPort: controller.settings.mixedPort,
+            onDetect: controller.detectOutboundIp,
+            showAction: compactHeader,
+          );
+
+    return MerdianCard(
+      padding: const EdgeInsets.all(18),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // 与波形卡并排时高度是有界的：把内容区撑开、顶部对齐；
+          // 纵向堆叠时高度无界，直接按内容自然排布。
+          final bounded =
+              constraints.hasBoundedHeight && constraints.maxHeight.isFinite;
+          if (bounded) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                const SizedBox(height: 10),
+                badges,
+                const SizedBox(height: 12),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: SingleChildScrollView(child: body),
+                  ),
+                ),
+              ],
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              header,
+              const SizedBox(height: 10),
+              badges,
+              const SizedBox(height: 12),
+              body,
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DetectedIpView extends StatelessWidget {
+  const _DetectedIpView({
+    required this.info,
+    required this.masked,
+    required this.mixedPort,
+  });
+
+  final OutboundIpInfo info;
+  final bool masked;
+  final int mixedPort;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final latency = info.latencyMs;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: Text(
+                info.displayIp(masked: masked),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MerdianTheme.mono(
+                  size: 24,
+                  weight: FontWeight.w700,
+                  color: mc.inkPrimary,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: mc.latencyBg(latency),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Text(
+                latency > 0 ? '$latency ms' : '-- ms',
+                style: MerdianTheme.mono(
+                  size: 11,
+                  weight: FontWeight.w600,
+                  color: mc.latencyColor(latency),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final twoColumns = constraints.maxWidth >= 240;
+            final cellWidth = twoColumns
+                ? (constraints.maxWidth - 10) / 2
+                : constraints.maxWidth;
+            return Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              children: [
+                SizedBox(
+                  width: cellWidth,
+                  child: _InfoCell(label: '国家 / 地区', value: info.locationLabel),
+                ),
+                SizedBox(
+                  width: cellWidth,
+                  child: _InfoCell(label: 'ASN / 运营商', value: info.ispLabel),
+                ),
+                SizedBox(
+                  width: cellWidth,
+                  child: _InfoCell(
+                    label: '经由出站',
+                    value: info.outboundTag.isEmpty ? '当前主出站' : info.outboundTag,
+                  ),
+                ),
+                SizedBox(
+                  width: cellWidth,
+                  child: _InfoCell(
+                    label: '检测时间',
+                    value: _formatClock(info.checkedAt),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: 10),
+        Text(
+          '经本地 Mixed :$mixedPort 探测 · 结果反映当前出口节点',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
+        ),
+      ],
+    );
+  }
+}
+
+class _InfoCell extends StatelessWidget {
+  const _InfoCell({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: mc.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 10, color: mc.inkMuted),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: MerdianTheme.mono(
+              size: 12,
+              weight: FontWeight.w600,
+              color: mc.inkPrimary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyIpView extends StatelessWidget {
+  const _EmptyIpView({
+    required this.connected,
+    required this.error,
+    required this.mixedPort,
+    required this.onDetect,
+    required this.showAction,
+  });
+
+  final bool connected;
+  final String? error;
+  final int mixedPort;
+  final Future<void> Function() onDetect;
+
+  /// 窄屏顶栏折叠成图标按钮，空态里补一个带文字的入口。
+  final bool showAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final hasError = error != null && error!.isNotEmpty;
+    final tint = hasError ? mc.danger : (connected ? mc.accent : mc.inkMuted);
+    final title = hasError
+        ? '检测未完成'
+        : connected
+            ? '尚未检测出站节点 IP'
+            : '启动代理后可探测出站节点 IP';
+    final subtitle = hasError
+        ? error!
+        : connected
+            ? '点击「检测 IP」，经当前出站节点访问公共 IP 服务。'
+            : '检测会经本地 Mixed 端口 :$mixedPort 请求公共 IP 服务，真实反映当前出口。';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: mc.borderSubtle),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              color: tint.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: tint.withValues(alpha: 0.22)),
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              hasError
+                  ? Icons.error_outline_rounded
+                  : Icons.public_rounded,
+              size: 21,
+              color: tint,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: mc.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            subtitle,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.4,
+              color: hasError ? mc.danger : mc.inkMuted,
+            ),
+          ),
+          if (showAction && !hasError) ...[
+            const SizedBox(height: 10),
+            TextButton.icon(
+              onPressed: () => onDetect(),
+              icon: const Icon(Icons.play_arrow_rounded, size: 15),
+              label: const Text('检测 IP', style: TextStyle(fontSize: 12)),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1022,11 +1723,6 @@ class _FooterPills extends StatelessWidget {
           text: '${controller.activeNodes.length} 个节点',
           fg: mc.inkMuted,
         ),
-        MerdianPill(
-          icon: Icons.swap_horiz_rounded,
-          text: '${controller.connections.length} 条连接',
-          fg: mc.inkMuted,
-        ),
       ],
     );
   }
@@ -1091,285 +1787,27 @@ class _AlertBanner extends StatelessWidget {
 }
 
 // -----------------------------------------------------------------------------
-// 出站节点
+// 格式化工具
 // -----------------------------------------------------------------------------
 
-class _QuickNodesDeck extends StatelessWidget {
-  const _QuickNodesDeck({required this.controller, required this.onOpenNodes});
-
-  final AppController controller;
-  final VoidCallback onOpenNodes;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    final nodes = controller.activeNodes;
-    final selectedTag = controller.currentPrimaryOutboundTag;
-
-    return MerdianCard(
-      padding: const EdgeInsets.all(18),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              // 窄屏（<420dp）下带文字的按钮会把标题行撑破，
-              // 折叠成纯图标按钮，语义通过 tooltip 保留。
-              final compact = constraints.maxWidth < 420;
-              return MerdianSectionHeader(
-                icon: Icons.hub_outlined,
-                iconColor: mc.accent,
-                title: '出站节点',
-                badge:
-                    compact ? null : MerdianPill(text: '${nodes.length} 个节点'),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (compact)
-                      IconButton(
-                        tooltip: controller.isBatchTesting ? '测速中' : '批量测速',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: controller.isBatchTesting
-                            ? null
-                            : () => controller.testAllNodesDelay(),
-                        icon: controller.isBatchTesting
-                            ? const SizedBox(
-                                width: 13,
-                                height: 13,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                ),
-                              )
-                            : const Icon(Icons.speed_rounded, size: 16),
-                      )
-                    else
-                      OutlinedButton.icon(
-                        onPressed: controller.isBatchTesting
-                            ? null
-                            : () => controller.testAllNodesDelay(),
-                        icon: controller.isBatchTesting
-                            ? const SizedBox(
-                                width: 13,
-                                height: 13,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 1.8,
-                                ),
-                              )
-                            : const Icon(Icons.speed_rounded, size: 15),
-                        label: Text(
-                          controller.isBatchTesting ? '测速中' : '批量测速',
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                          minimumSize: const Size(0, 32),
-                        ),
-                      ),
-                    const SizedBox(width: 8),
-                    if (compact)
-                      IconButton(
-                        tooltip: '全部节点',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: onOpenNodes,
-                        icon: const Icon(Icons.chevron_right_rounded, size: 18),
-                      )
-                    else
-                      TextButton(
-                        onPressed: onOpenNodes,
-                        style: TextButton.styleFrom(
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('全部节点', style: TextStyle(fontSize: 12.5)),
-                            SizedBox(width: 2),
-                            Icon(Icons.chevron_right_rounded, size: 16),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: [
-              _QuickNodeChip(
-                tag: 'auto',
-                protocol: 'URLTest 自动选优',
-                selected: selectedTag == 'auto',
-                delayMs: controller.latencyForTag('auto'),
-                onTap: () => controller.selectOutbound(
-                  groupName: 'proxy',
-                  outboundTag: 'auto',
-                ),
-              ),
-              ...nodes.take(6).map(
-                    (node) => _QuickNodeChip(
-                      tag: node.tag,
-                      protocol: node.displayProtocol,
-                      selected: selectedTag == node.tag,
-                      delayMs: controller.latencyForTag(node.tag),
-                      testing: controller.isTestingTag(node.tag),
-                      onTap: () => controller.selectOutbound(
-                        groupName: 'proxy',
-                        outboundTag: node.tag,
-                      ),
-                    ),
-                  ),
-              _QuickNodeChip(
-                tag: 'direct',
-                protocol: '本地直连',
-                selected: selectedTag == 'direct',
-                delayMs: controller.latencyForTag('direct'),
-                onTap: () => controller.selectOutbound(
-                  groupName: 'proxy',
-                  outboundTag: 'direct',
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
+String _formatCount(int value) {
+  final digits = value.toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) buffer.write(',');
+    buffer.write(digits[i]);
   }
+  return buffer.toString();
 }
 
-class _QuickNodeChip extends StatefulWidget {
-  const _QuickNodeChip({
-    required this.tag,
-    required this.protocol,
-    required this.selected,
-    required this.onTap,
-    this.delayMs,
-    this.testing = false,
-  });
-
-  final String tag;
-  final String protocol;
-  final bool selected;
-  final int? delayMs;
-  final bool testing;
-  final VoidCallback onTap;
-
-  @override
-  State<_QuickNodeChip> createState() => _QuickNodeChipState();
+String _compactRate(int bps) {
+  if (bps <= 0) return '0/s';
+  return formatBytes(bps, perSecond: true)
+      .replaceAll(' ', '')
+      .replaceAll('B/s', '/s');
 }
 
-class _QuickNodeChipState extends State<_QuickNodeChip> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    final selected = widget.selected;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(9),
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            constraints: const BoxConstraints(minWidth: 180, maxWidth: 255),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: selected
-                  ? mc.accentSoft
-                  : (_hovered ? mc.surfaceHover : mc.surfaceRecessed),
-              borderRadius: BorderRadius.circular(9),
-              border: Border.all(
-                color: selected
-                    ? mc.accent
-                    : (_hovered ? mc.borderStrong : mc.borderSubtle),
-                width: selected ? 1.3 : 1.0,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: selected ? mc.accent : mc.borderStrong,
-                    shape: BoxShape.circle,
-                    boxShadow: selected
-                        ? [
-                            BoxShadow(
-                              color: mc.accent.withValues(alpha: 0.5),
-                              blurRadius: 6,
-                            ),
-                          ]
-                        : null,
-                  ),
-                ),
-                const SizedBox(width: 9),
-                Flexible(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        widget.tag,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight:
-                              selected ? FontWeight.w600 : FontWeight.w500,
-                          color: mc.inkPrimary,
-                        ),
-                      ),
-                      Text(
-                        widget.protocol,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: mc.inkMuted),
-                      ),
-                    ],
-                  ),
-                ),
-                if (widget.testing) ...[
-                  const SizedBox(width: 8),
-                  const SizedBox(
-                    width: 11,
-                    height: 11,
-                    child: CircularProgressIndicator(strokeWidth: 1.6),
-                  ),
-                ] else if (widget.delayMs != null) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: mc.latencyBg(widget.delayMs),
-                      borderRadius: BorderRadius.circular(5),
-                    ),
-                    child: Text(
-                      '${widget.delayMs} ms',
-                      style: MerdianTheme.mono(
-                        size: 10.5,
-                        weight: FontWeight.w600,
-                        color: mc.latencyColor(widget.delayMs),
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+String _formatClock(DateTime time) {
+  String two(int value) => value.toString().padLeft(2, '0');
+  return '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
 }
