@@ -106,35 +106,6 @@ List<Map<String, Object?>> _groupedTemplateOutbounds() => [
       {'type': 'vless', 'tag': 'b'},
     ];
 
-ProfileEntry _nodeProfile({String selectedTag = ''}) {
-  ProxyNode node(String tag, String server, String type) => ProxyNode(
-        tag: tag,
-        protocol: type,
-        server: server,
-        serverPort: 443,
-        outboundConfig: {
-          'type': type,
-          'tag': tag,
-          'server': server,
-          'server_port': 443,
-          if (type == 'vless')
-            'uuid': '11111111-1111-1111-1111-111111111111',
-          if (type == 'trojan') 'password': 'p',
-        },
-      );
-  return ProfileEntry(
-    id: 'grouped',
-    name: 'grouped',
-    kind: ProfileKind.subscription,
-    updatedAt: DateTime(2026, 1, 2),
-    selectedOutboundTag: selectedTag,
-    nodes: [
-      node('香港 IEPL 01', 'hk1.example.net', 'vless'),
-      node('日本 东京 01', 'jp1.example.net', 'trojan'),
-    ],
-  );
-}
-
 void main() {
   group('strategyGroupsFromConfig', () {
     test('提取 selector/urltest，类型、成员与 now 正确', () {
@@ -249,35 +220,40 @@ void main() {
       expect(groups[1].now, 'a');
     });
 
-    test('groupedTemplate=true 时展示地区组与应用组，而非仅 proxy/auto', () async {
+    test('raw JSON 携带 app-*/region-* 分组时展示地区组与应用组', () async {
+      // 分组增强模板现在是「模板与部署」页的内置模板，不再是核心设置里的
+      // 运行时开关；分组仍会随 raw JSON / 模板生成的生效配置进入策略组页。
       final controller = await _initController(
-        profiles: [_nodeProfile(selectedTag: '香港 IEPL 01')],
-        activeId: 'grouped',
-        settings: const AppSettings(
-          enginePreference: EngineDriverPreference.externalProcess,
-          groupedTemplate: true,
-        ),
+        profiles: [
+          _rawProfile(
+            id: 'grouped-raw',
+            defaultTag: 'region-hk',
+            outbounds: _groupedTemplateOutbounds(),
+          ),
+        ],
+        activeId: 'grouped-raw',
       );
 
       final groups = controller.displayGroups;
       expect(groups.length, greaterThan(2));
-      // 新出站模型：app 分组排在 region 分组之前，proxy 已被 connect/final 取代。
-      expect(groups.first.name.startsWith('app-'), isTrue);
+      final names = groups.map((g) => g.name).toList();
       expect(
-        groups.any((g) => g.name == 'connect'),
-        isTrue,
-        reason: '应包含默认出站组 connect',
+        names,
+        containsAll(['connect', 'final', 'app-chat', 'region-hk']),
       );
       expect(
-        groups.any((g) => g.name.startsWith('region-')),
-        isTrue,
-        reason: '应包含地区组',
-      );
-      expect(
-        groups.any((g) => g.name.startsWith('app-')),
+        names.any((name) => name.startsWith('app-')),
         isTrue,
         reason: '应包含应用组',
       );
+      expect(
+        names.any((name) => name.startsWith('region-')),
+        isTrue,
+        reason: '应包含地区组',
+      );
+      // 新出站模型：app 分组排在 region 分组之前，proxy 已被 connect/final 取代。
+      expect(names.indexOf('app-chat'), lessThan(names.indexOf('region-hk')));
+      expect(names, isNot(contains('proxy')));
     });
 
     test('配置里没有 selector/urltest 时回退为固定组且不崩', () async {

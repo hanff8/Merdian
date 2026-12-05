@@ -3,7 +3,6 @@ import 'dart:convert';
 import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
 import '../models/proxy_node.dart';
-import 'builtin_template.dart';
 import 'config_policy.dart';
 import 'subscribe_template.dart';
 import 'subscribe_template_synthesizer.dart';
@@ -35,11 +34,9 @@ class ConfigSynthesizer {
     if (profile.hasRawJson) {
       return _patchRawConfig(profile.rawSingBoxJson!, settings);
     }
-    // 分组增强模板：出站按国家/地区与应用分组，DNS 与路由更完整。
-    // 默认关闭，保持既有行为；用户在设置里显式开启后生效。
-    if (settings.groupedTemplate) {
-      return BuiltinTemplate.synthesize(profile: profile, settings: settings);
-    }
+    // 分组增强模板不再由核心设置里的开关触发：它作为「模板与部署」页的
+    // 内置模板（`BuiltinTemplate`）存在，需要时通过 `template` 参数传入，
+    // 由上面的 `synthesizeTemplate` 分支处理。这里只保留精简合成。
     final map = buildConfigMap(profile: profile, settings: settings);
     return _prettyEncoder.convert(map);
   }

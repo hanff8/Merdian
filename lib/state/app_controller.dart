@@ -382,7 +382,7 @@ class AppController extends ChangeNotifier {
   /// `selectedOutboundTag` 决定 proxy 组的当前选中项。
   String _configGroupsKeyFor(ProfileEntry profile) {
     return '${profile.id}|${profile.updatedAt.millisecondsSinceEpoch}'
-        '|${profile.selectedOutboundTag}|${_settings.groupedTemplate}';
+        '|${profile.selectedOutboundTag}';
   }
 
   void _invalidateConfigGroupsCache() {
@@ -407,7 +407,7 @@ class AppController extends ChangeNotifier {
 
   /// 从 [ConfigSynthesizer.synthesize] 的当前生效配置推导策略组。
   ///
-  /// 这一路径覆盖导入的 raw JSON、`groupedTemplate` 开关和普通精简配置，
+  /// 这一路径覆盖导入的 raw JSON、模板生成的配置和普通精简配置，
   /// 保证「策略组」页展示的组与核心实际加载的一致。
   List<ProxyGroup> _groupsFromActiveConfig(ProfileEntry profile) {
     final key = _configGroupsKeyFor(profile);

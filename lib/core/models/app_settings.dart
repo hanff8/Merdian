@@ -93,7 +93,6 @@ class AppSettings {
     this.substoreDataDir = '',
     this.substoreNodeBinary = '',
     this.coreRepo = '',
-    this.groupedTemplate = false,
   })  : dnsRules = dnsRules ?? DnsRouteDefaults.defaultDnsRules,
         routeRules = routeRules ?? DnsRouteDefaults.defaultRouteRules;
 
@@ -139,12 +138,6 @@ class AppSettings {
   /// sing-box 核心的下载来源仓库，格式 `owner/repo`。
   /// 留空时使用官方 SagerNet/sing-box。
   final String coreRepo;
-
-  /// 是否启用「分组增强模板」：出站按国家/地区与应用分组，
-  /// DNS 国内外分离，路由带完整分流规则。
-  ///
-  /// 关闭时走原有的精简合成逻辑，保持向后兼容。
-  final bool groupedTemplate;
 
   /// 平台判定入口。
   ///
@@ -207,7 +200,6 @@ class AppSettings {
     String? substoreDataDir,
     String? substoreNodeBinary,
     String? coreRepo,
-    bool? groupedTemplate,
   }) {
     return AppSettings(
       mixedPort: mixedPort ?? this.mixedPort,
@@ -244,7 +236,6 @@ class AppSettings {
       substoreDataDir: substoreDataDir ?? this.substoreDataDir,
       substoreNodeBinary: substoreNodeBinary ?? this.substoreNodeBinary,
       coreRepo: coreRepo ?? this.coreRepo,
-      groupedTemplate: groupedTemplate ?? this.groupedTemplate,
     );
   }
 
@@ -283,7 +274,6 @@ class AppSettings {
       'substoreDataDir': substoreDataDir,
       'substoreNodeBinary': substoreNodeBinary,
       'coreRepo': coreRepo,
-      'groupedTemplate': groupedTemplate,
     };
   }
 
@@ -327,7 +317,9 @@ class AppSettings {
       substoreDataDir: (json['substoreDataDir'] as String?) ?? '',
       substoreNodeBinary: (json['substoreNodeBinary'] as String?) ?? '',
       coreRepo: (json['coreRepo'] as String?) ?? '',
-      groupedTemplate: (json['groupedTemplate'] as bool?) ?? false,
+      // 旧版 settings.json 可能残留 `groupedTemplate` 键（核心设置里曾经
+      // 有一个「启用分组增强模板」开关）。这里有意不读取：未知键会被
+      // 直接忽略，升级后既不报错也不会把旧值带进运行时。
     );
   }
 

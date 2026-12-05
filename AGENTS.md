@@ -204,8 +204,9 @@ native/                                各平台生成的核心动态库与 macO
 
 1. `template != null` → `ConfigSynthesizer.synthesizeTemplate`（最高优先级）：模板页的预览、导入运行配置与 OpenWrt 部署使用同一份结果。
 2. `profile.hasRawJson` → `_patchRawConfig`：保留用户/订阅自带配置，再做设置覆盖与安全清理。
-3. `settings.groupedTemplate == true` → `BuiltinTemplate.synthesize`：地区/应用分组模板。
-4. 其他 → `buildConfigMap`：标准精简配置。
+3. 其他 → `buildConfigMap`：标准精简配置。
+
+分组增强模板（`lib/core/config/builtin_template.dart`）只是「模板与部署」页的内置模板，**不是**核心设置里的运行时开关：它只能经分支 1 生效，`AppSettings` 里没有对应字段。旧版 `settings.json` 残留的 `groupedTemplate` 键在 `AppSettings.fromJson` 中被忽略。
 
 `lib/core/config/config_policy.dart` 是所有路径共用的「设置 → sing-box 配置」规则，不要在某个合成器里再复制一份。
 

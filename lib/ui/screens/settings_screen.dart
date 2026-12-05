@@ -32,7 +32,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late bool _tunStrictRoute;
   late bool _bypassChina;
   late bool _allowLan;
-  late bool _groupedTemplate;
   late String _logLevel;
 
   @override
@@ -55,7 +54,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _tunStrictRoute = s.tunStrictRoute;
     _bypassChina = s.bypassLanAndChina;
     _allowLan = s.allowLan;
-    _groupedTemplate = s.groupedTemplate;
     _logLevel = s.logLevel;
   }
 
@@ -100,7 +98,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       tunStrictRoute: _tunStrictRoute,
       bypassLanAndChina: _bypassChina,
       allowLan: _allowLan,
-      groupedTemplate: _groupedTemplate,
       logLevel: _logLevel,
     );
 
@@ -399,18 +396,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   value: _bypassChina,
                   mouseCursor: SystemMouseCursors.click,
                   onChanged: (v) => setState(() => _bypassChina = v),
-                ),
-              ),
-              const SizedBox(height: 10),
-              const SizedBox(height: 10),
-              _SettingRow(
-                title: '启用分组增强模板',
-                subtitle: '出站按国家/地区与应用（流媒体、AI、社交等）分组，'
-                    'DNS 国内外分离解析，路由规则更完整',
-                trailing: Switch.adaptive(
-                  value: _groupedTemplate,
-                  mouseCursor: SystemMouseCursors.click,
-                  onChanged: (v) => setState(() => _groupedTemplate = v),
                 ),
               ),
               const SizedBox(height: 10),

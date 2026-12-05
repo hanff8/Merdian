@@ -227,4 +227,18 @@ void main() {
       expect((tuic['tls'] as Map).containsKey('certificate_sha256'), isFalse);
     });
   });
+
+  group('AppSettings 序列化', () {
+    test('旧 settings.json 里残留的 groupedTemplate 键被忽略', () {
+      // 「启用分组增强模板」开关已从核心设置移除；升级用户的 settings.json
+      // 里仍可能有该键，读取时必须容忍而不是抛异常。
+      final legacy = {
+        ...const AppSettings().toJson(),
+        'groupedTemplate': true,
+      };
+
+      final restored = AppSettings.fromJson(legacy);
+      expect(restored.toJson().containsKey('groupedTemplate'), isFalse);
+    });
+  });
 }
