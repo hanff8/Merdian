@@ -179,7 +179,9 @@ native/                                各平台生成的核心动态库与 macO
 
 - `lib/core/config/config_synthesizer.dart` — 运行配置的合成入口。
 - `lib/core/config/config_policy.dart` — 所有合成路径共用的「设置 → sing-box 配置」策略单一真源（DNS/路由规则、TUN、clash_api、设置覆盖）。
-- `lib/core/config/builtin_template.dart` — 分组增强模板（地区组 + 应用组）。
+- `lib/core/config/builtin_template.dart` — 分组增强模板（应用组 / connect / final / 地区组 / auto）。
+- `lib/core/config/outbound_graph.dart` — 出站引用图校验（悬空引用、urltest 嵌套、引用方向、环、route.final）。
+- `lib/core/config/strategy_groups.dart` — 从生效配置提取策略组（未连接时策略组页的数据源）。
 - `lib/core/config/node_grouper.dart` — 17 个地区的关键字/缩写识别。
 - `lib/core/config/app_grouper.dart` — 8 类应用的域名分组表。
 - `lib/core/config/dns_route_builder.dart` — `DnsRule` / `RouteRule` 模型、默认规则与 sing-box v1.14 规则构建。
@@ -221,6 +223,7 @@ native/                                各平台生成的核心动态库与 macO
 
 - 所有 outbound 在进入配置前经过 `ProxyNode.sanitizeOutbound`，剥离 Clash-Meta 专有字段（如 `certificate_sha256`）。新增订阅解析逻辑时不要绕过它。
 - **禁止生成指向不存在的 tag 的引用**：`selector` 成员、`urltest` 成员、规则 `outbound`、`route.final`、DNS 服务器 tag 都必须真实存在。最小配置只有 `direct` 时，不要强行注入 `proxy`。
+- 分组增强模板的出站图必须保持单向、非嵌套：`app-* → connect → auto / region-* → 真实节点`，`final` 作为 `route.final` 兜底；urltest 只能包含真实节点，app 分组在 outbounds 中排在 region 分组之前，禁止任何环与反向引用。改动后用 `findOutboundGraphIssues()`（`lib/core/config/outbound_graph.dart`）校验。
 - DNS/路由规则的顺序有意义（如 `sniff` → `hijack-dns` → 私有网段直连 → `clash_mode` → 用户规则 → `final`），改动前先读 `config_policy.dart` 与 `config_synthesizer.dart` 中的注释。
 - 改模板、DNS/路由构建器或字段归一化后，必须跑 `flutter test test/builtin_template_test.dart`（真实内核校验）。Dart 层看不出 `dns.servers[].strategy` 这类非法字段，只有内核能拒绝。
 

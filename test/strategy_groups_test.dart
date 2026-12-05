@@ -261,7 +261,13 @@ void main() {
 
       final groups = controller.displayGroups;
       expect(groups.length, greaterThan(2));
-      expect(groups.first.name, 'proxy');
+      // 新出站模型：app 分组排在 region 分组之前，proxy 已被 connect/final 取代。
+      expect(groups.first.name.startsWith('app-'), isTrue);
+      expect(
+        groups.any((g) => g.name == 'connect'),
+        isTrue,
+        reason: '应包含默认出站组 connect',
+      );
       expect(
         groups.any((g) => g.name.startsWith('region-')),
         isTrue,
