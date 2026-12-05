@@ -18,16 +18,20 @@ const Set<String> _builtinTags = {'direct', 'block', 'dns-out'};
 ///
 /// 检查项：
 ///   1. selector / urltest 的成员引用了不存在的出站 tag；
-///   2. 分组引用图存在环（返回从环上某个 tag 出发的完整路径）；
-///   3. `route.rules[].outbound` 或 `route.final` 指向不存在的 tag。
+///   2. urltest 只能包含真实节点，不能嵌套其他分组；
+///   3. app-* / connect / final 只能按约定方向引用其他分组；
+///   4. app-* 必须排在所有 region-* 之前；
+///   5. 分组引用图存在环（返回从环上某个 tag 出发的完整路径）；
+///   6. `route.rules[].outbound` 或 `route.final` 指向不存在的 tag。
 ///      没有 `outbound` 的规则（如 `action: sniff`）直接跳过。
 List<String> findOutboundGraphIssues(Map<String, dynamic> config) {
   final issues = <String>[];
 
   final declaredTags = <String>{};
   final groupMembers = <String, List<String>>{};
+  final outbounds = _asMapList(config['outbounds']);
 
-  for (final outbound in _asMapList(config['outbounds'])) {
+  for (final outbound in outbounds) {
     final tag = outbound['tag'];
     if (tag is! String || tag.isEmpty) continue;
     declaredTags.add(tag);
@@ -47,6 +51,8 @@ List<String> findOutboundGraphIssues(Map<String, dynamic> config) {
       }
     }
   }
+
+  _collectStructureIssues(outbounds, groupMembers, issues);
 
   // (b) 分组之间不能成环。
   _collectCycles(groupMembers, issues);
@@ -68,14 +74,97 @@ List<String> findOutboundGraphIssues(Map<String, dynamic> config) {
       }
     }
     final finalTag = route['final'];
-    if (finalTag is String &&
-        finalTag.isNotEmpty &&
-        !knownTags.contains(finalTag)) {
+    if (finalTag is! String || finalTag.isEmpty) {
+      issues.add('route.final 缺失');
+    } else if (!knownTags.contains(finalTag)) {
       issues.add('route.final 指向不存在的出站 tag：$finalTag');
     }
+  } else {
+    issues.add('route.final 缺失');
   }
 
   return issues;
+}
+
+/// 分组方向与顺序约束。
+///
+/// 分组模板的出站图必须保持单向：
+///   app-* → connect / region-* → 真实节点
+///   connect → auto / region-* → 真实节点
+///   final → connect / auto / region-* → 真实节点
+/// 任何反向引用（app→app、Connect→app、Final→app、region→region）都会
+/// 让 Clash 面板出现「策略回环」；urltest 嵌套分组还会让延迟测到组而不是
+/// 节点。这些约束只检查约定名称的分组，自定义静态模板的结构不强行套用。
+void _collectStructureIssues(
+  List<Map<String, dynamic>> outbounds,
+  Map<String, List<String>> groupMembers,
+  List<String> issues,
+) {
+  final groupTags = groupMembers.keys.toSet();
+  const nonNodeTypes = {'selector', 'urltest', 'direct', 'block', 'dns'};
+  final outboundTypes = <String, String>{
+    for (final outbound in outbounds)
+      if (outbound['tag'] is String && outbound['type'] is String)
+        outbound['tag'] as String: outbound['type'] as String,
+  };
+
+  // urltest 的成员必须是真实节点。组 tag 是嵌套，direct/block 之类是内置
+  // 出站，都不是可测速的节点。tag 根本不存在的问题已在前面报告。
+  for (final outbound in outbounds) {
+    final tag = outbound['tag'];
+    if (outbound['type'] != 'urltest' || tag is! String) continue;
+    for (final member in _stringList(outbound['outbounds'])) {
+      if (groupTags.contains(member)) {
+        issues.add('urltest $tag 不能包含分组 $member，只能包含真实节点');
+      } else if (outboundTypes.containsKey(member) &&
+          nonNodeTypes.contains(outboundTypes[member])) {
+        issues.add('urltest $tag 的成员 $member 不是真实节点');
+      }
+    }
+  }
+
+  bool isRegion(String tag) => tag.startsWith('region-');
+  bool isApp(String tag) => tag.startsWith('app-');
+
+  for (final entry in groupMembers.entries) {
+    final tag = entry.key;
+    final allowed = switch (tag) {
+      'connect' =>
+        (String member) =>
+            member == 'auto' || isRegion(member) || member == 'direct',
+      'final' =>
+        (String member) =>
+            member == 'connect' ||
+            member == 'auto' ||
+            isRegion(member) ||
+            member == 'direct',
+      _ when isApp(tag) =>
+        (String member) =>
+            member == 'connect' || isRegion(member) || member == 'direct',
+      _ => null,
+    };
+    if (allowed == null) continue;
+    for (final member in entry.value) {
+      if (!allowed(member)) {
+        issues.add('出站分组 $tag 不允许引用 $member');
+      }
+    }
+  }
+
+  // app-* 必须排在所有 region-* 之前，方便面板按应用优先展示。
+  final firstRegion = outbounds.indexWhere(
+    (outbound) =>
+        outbound['tag'] is String && isRegion(outbound['tag'] as String),
+  );
+  if (firstRegion >= 0) {
+    for (var index = 0; index < outbounds.length; index++) {
+      final tag = outbounds[index]['tag'];
+      if (tag is String && isApp(tag) && index > firstRegion) {
+        issues.add('应用分组 $tag 必须排在所有 region-* 之前');
+        break;
+      }
+    }
+  }
 }
 
 /// DFS 找环。只沿分组（selector / urltest）的边遍历，节点出站是叶子。
@@ -136,8 +225,5 @@ List<Map<String, dynamic>> _asMapList(Object? value) {
 List<String> _stringList(Object? value) {
   if (value is String) return value.isEmpty ? const [] : [value];
   if (value is! List) return const [];
-  return value
-      .whereType<String>()
-      .where((item) => item.isNotEmpty)
-      .toList();
+  return value.whereType<String>().where((item) => item.isNotEmpty).toList();
 }

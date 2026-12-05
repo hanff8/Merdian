@@ -221,13 +221,13 @@ void main() {
       );
 
       expect((cfg['log'] as Map)['level'], 'warn');
-      expect((cfg['route'] as Map)['final'], 'direct');
+      expect((cfg['route'] as Map)['final'], 'final');
       expect((cfg['dns'] as Map)['final'], 'dns-local');
       expect(
         _rules(cfg).any((r) =>
             (r['domain_suffix'] as List?)?.contains('only-this.example') ==
                 true &&
-            r['outbound'] == 'proxy'),
+            r['outbound'] == 'connect'),
         isTrue,
       );
       expect(

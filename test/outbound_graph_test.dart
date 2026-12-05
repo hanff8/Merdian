@@ -61,12 +61,12 @@ const _nodes = <ProxyNode>[
 ];
 
 ProfileEntry _profile() => ProfileEntry(
-      id: 'p',
-      name: 'demo',
-      kind: ProfileKind.subscription,
-      updatedAt: DateTime(2026, 1, 1),
-      nodes: _nodes,
-    );
+  id: 'p',
+  name: 'demo',
+  kind: ProfileKind.subscription,
+  updatedAt: DateTime(2026, 1, 1),
+  nodes: _nodes,
+);
 
 Map<String, dynamic> _synthesizeTemplate(
   String id, {
@@ -85,8 +85,10 @@ Map<String, dynamic> _synthesizeTemplate(
 }
 
 Map<String, dynamic> _outbound(Map<String, dynamic> config, String tag) {
-  return (config['outbounds'] as List)
-      .firstWhere((o) => o is Map && o['tag'] == tag) as Map<String, dynamic>;
+  return (config['outbounds'] as List).firstWhere(
+        (o) => o is Map && o['tag'] == tag,
+      )
+      as Map<String, dynamic>;
 }
 
 List<String> _members(Map<String, dynamic> config, String tag) {
@@ -108,18 +110,47 @@ void main() {
       expect(findOutboundGraphIssues(config), isEmpty);
     });
 
-    test('顶层 proxy 不包含 app-*，避免与 app 组互相引用', () {
-      final members = _members(config, 'proxy');
-      expect(members.where((t) => t.startsWith('app-')), isEmpty);
-      expect(members, containsAll(['auto', 'region-hk', 'region-jp', 'region-us']));
+    test('应用分组排在地区分组前，且不再输出 proxy', () {
+      final tags = (config['outbounds'] as List)
+          .map((outbound) => outbound['tag'] as String)
+          .toList();
+      expect(tags, isNot(contains('proxy')));
+      expect(
+        tags.indexWhere((t) => t.startsWith('app-')),
+        lessThan(tags.indexWhere((t) => t.startsWith('region-'))),
+      );
     });
 
-    test('应用分组仍可切到 proxy 与地区组', () {
+    test('应用分组只切到 connect / 地区组 / direct', () {
       final members = _members(config, 'app-streaming');
-      expect(members, contains('proxy'));
-      expect(members, contains('region-auto'));
-      expect(members, contains('region-hk'));
-      expect(members, contains('direct'));
+      expect(members, [
+        'connect',
+        'region-hk',
+        'region-jp',
+        'region-us',
+        'direct',
+      ]);
+      expect(_outbound(config, 'app-streaming')['default'], 'connect');
+    });
+
+    test('connect 与 final 按单向层级引用', () {
+      expect(_members(config, 'connect'), [
+        'auto',
+        'region-hk',
+        'region-jp',
+        'region-us',
+        'direct',
+      ]);
+      expect(_outbound(config, 'connect')['default'], 'auto');
+      expect(_members(config, 'final'), [
+        'connect',
+        'auto',
+        'region-hk',
+        'region-jp',
+        'region-us',
+        'direct',
+      ]);
+      expect(_outbound(config, 'final')['default'], 'connect');
     });
   });
 
@@ -175,8 +206,11 @@ void main() {
     test('grouped（动态）', () {
       final config = _synthesizeTemplate('grouped');
       expect(findOutboundGraphIssues(config), isEmpty);
-      expect(_members(config, 'proxy').where((t) => t.startsWith('app-')),
-          isEmpty);
+      final tags = (config['outbounds'] as List)
+          .map((outbound) => outbound['tag'] as String)
+          .toList();
+      expect(tags, isNot(contains('proxy')));
+      expect(tags, containsAll(['app-streaming', 'connect', 'final']));
     });
   });
 
@@ -191,10 +225,7 @@ void main() {
           },
           {'type': 'direct', 'tag': 'direct'},
         ],
-        'route': {
-          'rules': <dynamic>[],
-          'final': 'proxy',
-        },
+        'route': {'rules': <dynamic>[], 'final': 'proxy'},
       };
       final issues = findOutboundGraphIssues(config);
       expect(issues.any((i) => i.contains('missing-node')), isTrue);
@@ -215,10 +246,7 @@ void main() {
           },
           {'type': 'direct', 'tag': 'direct'},
         ],
-        'route': {
-          'rules': <dynamic>[],
-          'final': 'proxy',
-        },
+        'route': {'rules': <dynamic>[], 'final': 'proxy'},
       };
       final issues = findOutboundGraphIssues(config);
       expect(
@@ -232,6 +260,128 @@ void main() {
       );
     });
 
+    test('urltest 嵌套分组会被拒绝', () {
+      final issues = findOutboundGraphIssues({
+        'outbounds': [
+          {
+            'type': 'urltest',
+            'tag': 'auto',
+            'outbounds': ['region-hk', 'direct'],
+          },
+          {
+            'type': 'urltest',
+            'tag': 'region-hk',
+            'outbounds': ['香港 IEPL 01'],
+          },
+          {'type': 'trojan', 'tag': '香港 IEPL 01'},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {'rules': <dynamic>[], 'final': 'direct'},
+      });
+      expect(issues.any((i) => i.contains('urltest auto 不能包含分组')), isTrue);
+      expect(issues.any((i) => i.contains('direct 不是真实节点')), isTrue);
+    });
+
+    test('Connect / Final 反向引用 app-* 会被拒绝', () {
+      final issues = findOutboundGraphIssues({
+        'outbounds': [
+          {
+            'type': 'selector',
+            'tag': 'app-ai',
+            'outbounds': ['connect'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'connect',
+            'outbounds': ['app-ai'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'final',
+            'outbounds': ['app-ai'],
+          },
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {'rules': <dynamic>[], 'final': 'final'},
+      });
+      expect(issues.any((i) => i.contains('connect 不允许引用 app-ai')), isTrue);
+      expect(issues.any((i) => i.contains('final 不允许引用 app-ai')), isTrue);
+    });
+
+    test('app 分组之间不允许互相引用', () {
+      final issues = findOutboundGraphIssues({
+        'outbounds': [
+          {
+            'type': 'selector',
+            'tag': 'app-streaming',
+            'outbounds': ['app-ai'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'app-ai',
+            'outbounds': ['connect'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'connect',
+            'outbounds': ['direct'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'final',
+            'outbounds': ['connect', 'direct'],
+          },
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {'rules': <dynamic>[], 'final': 'final'},
+      });
+      expect(
+        issues.any((i) => i.contains('app-streaming 不允许引用 app-ai')),
+        isTrue,
+      );
+    });
+
+    test('app-* 排在 region-* 之后会被拒绝', () {
+      final issues = findOutboundGraphIssues({
+        'outbounds': [
+          {
+            'type': 'urltest',
+            'tag': 'region-hk',
+            'outbounds': ['香港 IEPL 01'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'app-ai',
+            'outbounds': ['connect', 'direct'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'connect',
+            'outbounds': ['direct'],
+          },
+          {
+            'type': 'selector',
+            'tag': 'final',
+            'outbounds': ['connect', 'direct'],
+          },
+          {'type': 'trojan', 'tag': '香港 IEPL 01'},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {'rules': <dynamic>[], 'final': 'final'},
+      });
+      expect(issues.any((i) => i.contains('必须排在所有 region-* 之前')), isTrue);
+    });
+
+    test('缺失 route.final 会被报告', () {
+      final issues = findOutboundGraphIssues({
+        'outbounds': [
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+        'route': {'rules': <dynamic>[]},
+      });
+      expect(issues.any((i) => i.contains('route.final 缺失')), isTrue);
+    });
+
     test('路由规则与 final 指向不存在的 tag，无 outbound 的规则跳过', () {
       final config = <String, dynamic>{
         'outbounds': [
@@ -241,7 +391,10 @@ void main() {
           'rules': [
             {'action': 'sniff'},
             {'clash_mode': 'direct'},
-            {'domain': ['example.com'], 'outbound': 'nope'},
+            {
+              'domain': ['example.com'],
+              'outbound': 'nope',
+            },
           ],
           'final': 'ghost',
         },
