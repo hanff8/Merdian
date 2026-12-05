@@ -1,0 +1,280 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:merdian/core/config/strategy_groups.dart';
+import 'package:merdian/core/models/app_settings.dart';
+import 'package:merdian/core/models/profile_entry.dart';
+import 'package:merdian/core/models/proxy_node.dart';
+import 'package:merdian/core/storage/storage_service.dart';
+import 'package:merdian/state/app_controller.dart';
+
+/// 构建一个不触碰真实内核的 AppController：注入临时目录，外部进程驱动
+/// 在没有核心二进制时 `getCoreVersion` 直接返回空串。
+Future<AppController> _initController({
+  required List<ProfileEntry> profiles,
+  required String activeId,
+  AppSettings settings = const AppSettings(
+    enginePreference: EngineDriverPreference.externalProcess,
+  ),
+}) async {
+  final dir = Directory.systemTemp.createTempSync('merdian_strategy_groups_');
+  final storage = StorageService(overrideBaseDir: dir.path);
+  await storage.saveSettings(settings);
+  await storage.saveProfiles(profiles);
+  await storage.saveActiveProfileId(activeId);
+
+  final controller = AppController(
+    storage: StorageService(overrideBaseDir: dir.path),
+  );
+  await controller.initialize();
+  addTearDown(() {
+    controller.dispose();
+    try {
+      dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+  return controller;
+}
+
+ProfileEntry _rawProfile({
+  required String id,
+  required String defaultTag,
+  String selectedTag = '',
+}) {
+  return ProfileEntry(
+    id: id,
+    name: id,
+    kind: ProfileKind.localConfig,
+    updatedAt: DateTime(2026, 1, 1),
+    selectedOutboundTag: selectedTag,
+    rawSingBoxJson: jsonEncode({
+      'outbounds': [
+        {
+          'type': 'selector',
+          'tag': 'proxy',
+          'outbounds': ['a', 'b', 'direct'],
+          'default': defaultTag,
+        },
+        {
+          'type': 'urltest',
+          'tag': 'auto',
+          'outbounds': ['a', 'b'],
+        },
+        {'type': 'direct', 'tag': 'direct'},
+      ],
+    }),
+  );
+}
+
+ProfileEntry _nodeProfile({String selectedTag = ''}) {
+  ProxyNode node(String tag, String server, String type) => ProxyNode(
+        tag: tag,
+        protocol: type,
+        server: server,
+        serverPort: 443,
+        outboundConfig: {
+          'type': type,
+          'tag': tag,
+          'server': server,
+          'server_port': 443,
+          if (type == 'vless')
+            'uuid': '11111111-1111-1111-1111-111111111111',
+          if (type == 'trojan') 'password': 'p',
+        },
+      );
+  return ProfileEntry(
+    id: 'grouped',
+    name: 'grouped',
+    kind: ProfileKind.subscription,
+    updatedAt: DateTime(2026, 1, 2),
+    selectedOutboundTag: selectedTag,
+    nodes: [
+      node('香港 IEPL 01', 'hk1.example.net', 'vless'),
+      node('日本 东京 01', 'jp1.example.net', 'trojan'),
+    ],
+  );
+}
+
+void main() {
+  group('strategyGroupsFromConfig', () {
+    test('提取 selector/urltest，类型、成员与 now 正确', () {
+      final groups = strategyGroupsFromConfig(
+        {
+          'outbounds': [
+            {
+              'type': 'selector',
+              'tag': 'proxy',
+              'outbounds': ['a', 'b', 'direct'],
+              'default': 'b',
+            },
+            {
+              'type': 'urltest',
+              'tag': 'auto',
+              'outbounds': ['a', 'b'],
+            },
+            {'type': 'direct', 'tag': 'direct'},
+            {'type': 'vless', 'tag': 'a'},
+            {'type': 'vless', 'tag': 'b'},
+          ],
+        },
+        selectedTag: 'a',
+      );
+
+      expect(groups.map((g) => g.name).toList(), ['proxy', 'auto']);
+      expect(groups[0].type, 'Selector');
+      expect(groups[0].all, ['a', 'b', 'direct']);
+      // selectedTag 命中成员时优先于 default。
+      expect(groups[0].now, 'a');
+      expect(groups[1].type, 'URLTest');
+      expect(groups[1].all, ['a', 'b']);
+      expect(groups[1].now, 'a');
+    });
+
+    test('selectedTag 不在成员中时用 default，再退首个成员', () {
+      final config = {
+        'outbounds': [
+          {
+            'type': 'selector',
+            'tag': 'proxy',
+            'outbounds': ['a', 'b'],
+            'default': 'b',
+          },
+          {
+            'type': 'selector',
+            'tag': 'other',
+            'outbounds': ['x', 'y'],
+          },
+        ],
+      };
+      final withDefault = strategyGroupsFromConfig(
+        config,
+        selectedTag: 'missing',
+      );
+      expect(withDefault[0].now, 'b');
+      expect(withDefault[1].now, 'x');
+    });
+
+    test('过滤 GLOBAL、空 tag 与空成员，proxy 置顶', () {
+      final groups = strategyGroupsFromConfig({
+        'outbounds': [
+          {'type': 'urltest', 'tag': 'auto', 'outbounds': ['a']},
+          {'type': 'selector', 'tag': 'GLOBAL', 'outbounds': ['a']},
+          {'type': 'selector', 'tag': '', 'outbounds': ['a']},
+          {'type': 'selector', 'tag': 'empty', 'outbounds': <String>[]},
+          {'type': 'selector', 'tag': 'proxy', 'outbounds': ['a', 'direct']},
+        ],
+      });
+
+      expect(groups.map((g) => g.name).toList(), ['proxy', 'auto']);
+    });
+
+    test('兼容 select / url-test 别名类型', () {
+      final groups = strategyGroupsFromConfig({
+        'outbounds': [
+          {'type': 'select', 'tag': 'proxy', 'outbounds': ['a']},
+          {'type': 'url-test', 'tag': 'auto', 'outbounds': ['a']},
+        ],
+      });
+
+      expect(groups.map((g) => g.type).toList(), ['Selector', 'URLTest']);
+      expect(groups.every((g) => g.all.isNotEmpty), isTrue);
+    });
+
+    test('没有任何策略组时返回空列表', () {
+      expect(
+        strategyGroupsFromConfig({
+          'outbounds': [
+            {'type': 'direct', 'tag': 'direct'},
+          ],
+        }),
+        isEmpty,
+      );
+      expect(strategyGroupsFromConfig(const {}), isEmpty);
+    });
+  });
+
+  group('AppController.displayGroups（未连接）', () {
+    test('raw JSON profile 跟随配置里的 selector/urltest', () async {
+      final controller = await _initController(
+        profiles: [_rawProfile(id: 'p1', defaultTag: 'b', selectedTag: 'a')],
+        activeId: 'p1',
+      );
+
+      final groups = controller.displayGroups;
+      expect(groups.map((g) => g.name).toList(), ['proxy', 'auto']);
+      expect(groups[0].type, 'Selector');
+      expect(groups[0].all, ['a', 'b', 'direct']);
+      expect(groups[0].now, 'a');
+      expect(groups[1].type, 'URLTest');
+      expect(groups[1].now, 'a');
+    });
+
+    test('groupedTemplate=true 时展示地区组与应用组，而非仅 proxy/auto', () async {
+      final controller = await _initController(
+        profiles: [_nodeProfile(selectedTag: '香港 IEPL 01')],
+        activeId: 'grouped',
+        settings: const AppSettings(
+          enginePreference: EngineDriverPreference.externalProcess,
+          groupedTemplate: true,
+        ),
+      );
+
+      final groups = controller.displayGroups;
+      expect(groups.length, greaterThan(2));
+      expect(groups.first.name, 'proxy');
+      expect(
+        groups.any((g) => g.name.startsWith('region-')),
+        isTrue,
+        reason: '应包含地区组',
+      );
+      expect(
+        groups.any((g) => g.name.startsWith('app-')),
+        isTrue,
+        reason: '应包含应用组',
+      );
+    });
+
+    test('配置里没有 selector/urltest 时回退为固定组且不崩', () async {
+      const raw = '{"outbounds":[{"type":"direct","tag":"direct"}]}';
+      final controller = await _initController(
+        profiles: [
+          ProfileEntry(
+            id: 'plain',
+            name: 'plain',
+            kind: ProfileKind.localConfig,
+            updatedAt: DateTime(2026, 1, 3),
+            rawSingBoxJson: raw,
+          ),
+        ],
+        activeId: 'plain',
+      );
+
+      final groups = controller.displayGroups;
+      expect(groups, isNotEmpty);
+      expect(groups.first.name, 'proxy');
+      expect(groups.first.now, 'direct');
+    });
+
+    test('切换 profile 后结果跟随新配置，缓存按需失效', () async {
+      final controller = await _initController(
+        profiles: [
+          _rawProfile(id: 'p1', defaultTag: 'a'),
+          _rawProfile(id: 'p2', defaultTag: 'b'),
+        ],
+        activeId: 'p1',
+      );
+
+      final first = controller.displayGroups;
+      expect(first[0].now, 'a');
+      // 未变更时命中缓存，返回同一实例（避免高频重建时重复合成 JSON）。
+      expect(identical(first, controller.displayGroups), isTrue);
+
+      await controller.selectProfile('p2');
+      final afterSwitch = controller.displayGroups;
+      expect(afterSwitch[0].now, 'b');
+      expect(identical(first, afterSwitch), isFalse);
+    });
+  });
+}

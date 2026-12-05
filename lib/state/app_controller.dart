@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import '../core/clash_api/clash_api_client.dart';
 import '../core/config/config_synthesizer.dart';
+import '../core/config/strategy_groups.dart';
 import '../core/engine/ffi_engine.dart';
 import '../core/engine/mobile_engine.dart';
 import '../core/engine/sing_box_engine.dart';
@@ -117,6 +119,15 @@ class AppController extends ChangeNotifier {
   String? get infoBanner => _infoBanner;
 
   List<ProxyGroup> _runtimeGroups = const [];
+
+  /// 未连接内核时，从当前生效配置推导出的策略组缓存。
+  ///
+  /// `displayGroups` 会被仪表盘以秒级频率重建，而重新合成配置需要
+  /// 遍历全部节点并序列化 JSON。这里按「影响组的输入」缓存结果，
+  /// 输入变化由各写入口显式调用 [_invalidateConfigGroupsCache] 失效。
+  List<ProxyGroup>? _configGroupsCache;
+  String _configGroupsCacheKey = '';
+
   final Map<String, int> _delaysMs = {};
   final Set<String> _testingTags = {};
   bool _isBatchTesting = false;
@@ -366,6 +377,54 @@ class AppController extends ChangeNotifier {
     return null;
   }
 
+  /// 缓存键只包含真正影响策略组的输入，避免每次 getter 调用都 jsonEncode
+  /// 整个 settings。`updatedAt` 覆盖订阅刷新 / 节点增删 / raw JSON 改写；
+  /// `selectedOutboundTag` 决定 proxy 组的当前选中项。
+  String _configGroupsKeyFor(ProfileEntry profile) {
+    return '${profile.id}|${profile.updatedAt.millisecondsSinceEpoch}'
+        '|${profile.selectedOutboundTag}|${_settings.groupedTemplate}';
+  }
+
+  void _invalidateConfigGroupsCache() {
+    _configGroupsCache = null;
+    _configGroupsCacheKey = '';
+  }
+
+  /// 从 [ConfigSynthesizer.synthesize] 的当前生效配置推导策略组。
+  ///
+  /// 这一路径覆盖导入的 raw JSON、`groupedTemplate` 开关和普通精简配置，
+  /// 保证「策略组」页展示的组与核心实际加载的一致。
+  List<ProxyGroup> _groupsFromActiveConfig(ProfileEntry profile) {
+    final key = _configGroupsKeyFor(profile);
+    final cached = _configGroupsCache;
+    if (cached != null && _configGroupsCacheKey == key) {
+      return cached;
+    }
+
+    List<ProxyGroup> groups = const [];
+    try {
+      final configJson = ConfigSynthesizer.synthesize(
+        profile: profile,
+        settings: _settings,
+      );
+      final decoded = jsonDecode(configJson);
+      if (decoded is Map) {
+        groups = strategyGroupsFromConfig(
+          Map<String, dynamic>.from(decoded),
+          selectedTag: profile.selectedOutboundTag,
+        );
+      }
+    } catch (_) {
+      // 配置暂不可解析（如用户正在编辑 raw JSON）时退回旧合成逻辑，
+      // 不把异常抛给高频重建的 UI。
+      groups = const [];
+    }
+
+    _configGroupsCacheKey = key;
+    _configGroupsCache = groups;
+    return groups;
+  }
+
   List<ProxyGroup> get displayGroups {
     if (isConnected && _runtimeGroups.isNotEmpty) {
       // sing-box 的 Clash API 总会自动注入一个同时包含全部节点的 GLOBAL
@@ -379,6 +438,13 @@ class AppController extends ChangeNotifier {
     }
     final profile = activeProfile;
     if (profile == null) return const [];
+
+    // 未连接时不再手拼固定的 proxy/auto，而是读取当前生效配置里的真实组
+    // （地区组、应用组、订阅自带的 selector 等）。配置里没有可展示的组
+    // （例如只有 direct）时才回退到旧行为。
+    final fromConfig = _groupsFromActiveConfig(profile);
+    if (fromConfig.isNotEmpty) return fromConfig;
+
     final tags = profile.nodes.map((n) => n.tag).toList();
     final selectorMembers = <String>[
       if (tags.isNotEmpty) 'auto',
@@ -1154,6 +1220,7 @@ class AppController extends ChangeNotifier {
     bool reloadCore = false,
   }) async {
     _settings = updated;
+    _invalidateConfigGroupsCache();
     await _storage.saveSettings(_settings);
     _syncEnginePaths();
     final engine = await _resolveEngine();
@@ -1178,6 +1245,7 @@ class AppController extends ChangeNotifier {
   Future<void> selectProfile(String id) async {
     if (_activeProfileId == id) return;
     _activeProfileId = id;
+    _invalidateConfigGroupsCache();
     await _storage.saveActiveProfileId(id);
     notifyListeners();
     if (isConnected) {
@@ -1212,6 +1280,7 @@ class AppController extends ChangeNotifier {
 
     _profiles = [..._profiles, entry];
     _activeProfileId = entry.id;
+    _invalidateConfigGroupsCache();
     await _storage.saveProfiles(_profiles);
     await _storage.saveActiveProfileId(_activeProfileId);
     _pushAppLog('info', '已导入订阅「${entry.name}」(${entry.nodes.length} 个节点)');
@@ -1247,6 +1316,7 @@ class AppController extends ChangeNotifier {
 
     _profiles = [..._profiles, entry];
     _activeProfileId = entry.id;
+    _invalidateConfigGroupsCache();
     await _storage.saveProfiles(_profiles);
     await _storage.saveActiveProfileId(_activeProfileId);
     _pushAppLog('info', '已导入本地配置「${entry.name}」(${entry.nodes.length} 个节点)');
@@ -1334,6 +1404,7 @@ class AppController extends ChangeNotifier {
       return;
     }
     _profiles = _profiles.where((p) => p.id != profileId).toList();
+    _invalidateConfigGroupsCache();
     if (_activeProfileId == profileId) {
       _activeProfileId = _profiles.first.id;
       await _storage.saveActiveProfileId(_activeProfileId);
@@ -1352,6 +1423,7 @@ class AppController extends ChangeNotifier {
     _profiles = _profiles
         .map((item) => item.id == updated.id ? updated : item)
         .toList();
+    _invalidateConfigGroupsCache();
     await _storage.saveProfiles(_profiles);
     if (!silent) {
       notifyListeners();
