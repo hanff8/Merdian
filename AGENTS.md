@@ -1,0 +1,329 @@
+# AGENTS.md — Merdian 编码智能体指南
+
+本文件面向在本仓库工作的编码智能体（Claude Code、Codex 等）与协作者，记录项目的真实技术栈、模块边界、硬性约束和验证命令。改代码前先读本文件；它与代码冲突时以代码为准，并顺手更新本文件。
+
+最后核对：2026-12-05。本文只描述当前代码中真实存在的结构与命令；未合入的改造不写入。
+
+---
+
+## 1. 项目概览
+
+**Merdian** 是 sing-box 的跨平台图形客户端，支持 macOS、Windows、Linux、Android、iOS。Flutter 负责界面与领域逻辑，Go 负责把 sing-box 内核嵌入应用。
+
+| 项目 | 版本 / 约束 |
+| --- | --- |
+| Flutter / Dart | 3.38.4 / 3.10.3（`pubspec.yaml` 要求 Dart `^3.10.3`） |
+| Go | `core/go.mod` 为 `go 1.27.3` |
+| sing-box | `v1.14.6`，版本由 `scripts/build_core.sh` 的 ldflags 注入 |
+| 状态管理 | 原生 `ChangeNotifier`（`AppController`）+ `ListenableBuilder`，没有 Provider/Bloc/Riverpod |
+| 路由 | 原生索引切换（`MerdianShell._selectedIndex` + `AnimatedSwitcher`），没有 go_router |
+| 序列化 | 手写 `toJson` / `fromJson` / `copyWith`，没有 build_runner / json_serializable |
+| 国际化 | 没有 l10n 框架；界面文案直接写中文 |
+| 依赖 | `ffi`、`http`、`crypto`、`collection`、`intl`、`cupertino_icons`，原生插件仅 `window_manager`（桌面窗口）与 `webview_windows`（Windows 内嵌 Sub-Store） |
+
+### 1.1 混合内核架构
+
+- **桌面端 FFI（默认优先）**：`core/` 编译为 C shared library（`native/macos/libboxcore.dylib`、`native/linux/libboxcore.so`、`native/windows/boxcore.dll`），Dart 通过 `dart:ffi` 进程内加载。
+- **桌面端外部进程（备选）**：`SubprocessSingBoxEngine` 启动独立 `sing-box` 可执行文件。只接受用户在设置里显式指定的路径，或应用托管目录 `<appData>/core`；**绝不扫描系统 `PATH`**，避免把同名进程误当核心拉起。
+- **移动端系统 VPN**：`gomobile bind` 生成 `boxcore.aar` / `Boxcore.xcframework`；Flutter 通过 `MethodChannel('dev.merdian.singbox/vpn')` 驱动 Android `VpnService` 与 iOS `NEPacketTunnelProvider`。
+- **统一控制面**：所有平台共用 sing-box 的 `experimental.clash_api`（默认 `127.0.0.1:19090`），HTTP REST + WebSocket 完成策略组切换、延迟测试、流量、连接和日志订阅。
+- **内嵌 Sub-Store**：本地 Node 子进程托管 `tool/substore/substore.js` 与预构建前端，默认单端口 `3001`；Windows 用 `webview_windows` 内嵌，其他平台只显示提示。
+- **OpenWrt 部署**：通过 SSH 把生成的配置推到路由器，支持备份、远端 JSON 校验和服务启停。
+
+### 1.2 数据流
+
+```
+页面 (lib/ui/screens)
+  → AppController (lib/state/app_controller.dart)
+      → ConfigSynthesizer.synthesize(...)  // 运行配置的合成入口
+      → SingBoxEngine (ffi / process / mobile)
+      → ClashApiClient (状态、测速、流量、连接、日志)
+      → StorageService (JSON 持久化)
+```
+
+界面不直接持有业务状态：所有跨页面状态由 `AppController` 持有，页面通过 `ListenableBuilder` 或 `addListener` 跟随刷新。
+
+---
+
+## 2. 常用命令
+
+以下命令均在仓库根目录执行。`.sh` 脚本用 Git Bash / WSL 运行。
+
+### 2.1 依赖、静态检查与测试
+
+```bash
+flutter pub get
+flutter analyze                      # 提交前必须 0 error / 0 warning
+
+# 全量 Dart / Widget / Golden 测试（较慢）
+flutter test
+
+# 按领域分组跑（推荐）
+flutter test test/core_domain_test.dart test/dns_route_synthesizer_test.dart
+flutter test test/route_editor_test.dart test/routing_screen_smoke_test.dart
+flutter test test/builtin_template_test.dart
+flutter test test/subscribe_template_synthesizer_test.dart test/grouped_template_synthesis_test.dart
+flutter test test/template_fetcher_test.dart test/template_deploy_grouped_test.dart
+flutter test test/openwrt_deployer_test.dart test/port_inspector_test.dart
+flutter test test/core_download_test.dart test/core_download_screen_test.dart
+flutter test test/clash_api_client_test.dart
+flutter test test/widget_test.dart test/android_layout_test.dart
+
+# 有意修改 UI 后才更新基准图，并检查 diff
+flutter test test/golden_test.dart --update-goldens
+flutter test test/ui_snapshot_test.dart --update-goldens
+```
+
+`test/builtin_template_test.dart` 中的「真实内核校验」会调用已构建的 `boxcore.dll` / `libboxcore.*`；没有本地核心时先构建（见 2.3）。注意：无内核时该组会静默跳过，测试全绿不等于配置被真实内核验证过。
+
+### 2.2 Go 内核测试
+
+Go 1.23+ 限制了 `go:linkname`，并且控制面需要 `with_clash_api`。标签和 ldflags 缺一不可：
+
+```bash
+cd core
+go test -tags "with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,badlinkname,tfogo_checklinkname0" -ldflags "-checklinkname=0" ./bridge
+cd ..
+```
+
+### 2.3 构建 Go 内核
+
+```bash
+bash scripts/build_core.sh host      # 自动识别宿主平台
+bash scripts/build_core.sh windows   # -> native/windows/boxcore.dll（需要 CGO + MinGW gcc）
+bash scripts/build_core.sh macos     # -> native/macos/libboxcore.dylib + merdian-tun-helper
+bash scripts/build_core.sh linux     # -> native/linux/libboxcore.so
+
+# 移动端：每台机器首次构建前先修补 gomobile v0.1.12 的环境变量继承问题
+bash scripts/ci_patch_gomobile.sh
+bash scripts/build_core.sh android   # -> android/app/libs/boxcore.aar
+bash scripts/build_core.sh ios       # -> ios/Frameworks/Boxcore.xcframework
+```
+
+### 2.4 端到端冒烟与运行
+
+```bash
+# FFI -> 内嵌 sing-box -> Clash API（先构建本机核心库）
+dart run tool/ffi_smoke.dart
+
+# 桌面运行（先构建对应平台核心库）
+flutter run -d windows
+flutter run -d macos
+flutter run -d linux
+
+# 移动端
+flutter run -d <android-device>
+```
+
+### 2.5 Android / Windows 打包
+
+```bash
+# Android：自动固定 local.properties、检查 NDK 完整性、复用本地 Gradle 缓存
+bash scripts/build_android.sh              # debug APK
+bash scripts/build_android.sh --release    # release APK
+bash scripts/build_android.sh --aab        # release AAB
+
+# Windows：便携 ZIP + 可选 Inno Setup EXE / WiX MSI
+bash scripts/package_windows.sh --require-core --with-substore
+```
+
+`build_android.sh` 默认使用 `MERDIAN_DEV_ENV=/e/MyDevEnv`（Flutter、Android SDK、Gradle 缓存）。可用环境变量覆盖 `GRADLE_USER_HOME`、`ANDROID_HOME`、`JAVA_HOME`、`FLUTTER_BIN`。
+
+### 2.6 CI
+
+`.github/workflows/build.yml` **只在推送 `v*` 标签时触发**，并行构建 APK、DMG、MSI、EXE，并在 tag release 中上传。日常 push 不会出包。
+
+---
+
+## 3. 目录与职责
+
+```text
+core/                                  Go 内核桥接（module dev.merdian.singbox/core）
+├── bridge/manager.go                  核心单例：CheckConfig / Start / Reload / Stop / StatusJSON + 600 条环形日志
+├── bridge/manager_test.go             真实启动 sing-box + Clash API 的集成测试
+├── cmd/ffi/main.go                    桌面 C-shared 导出（BoxVersion / BoxCheckConfig / BoxStart / ...）
+├── cmd/tunhelper/main.go              macOS setuid-root TUN 助手入口
+├── mobile/mobile.go                   gomobile bind 导出（Android AAR / iOS XCFramework）
+└── tools.go                           tools build tag 固定 gomobile 依赖
+
+lib/
+├── main.dart                          应用入口：桌面窗口、AppController 初始化、退出时停核/停 Sub-Store
+├── core/                              纯领域与基础设施（不要在这里 import UI）
+│   ├── clash_api/                     Clash API HTTP/WS 客户端、批量测速
+│   ├── config/                        配置合成、DNS/路由规则、模板、路由编辑
+│   ├── deploy/                        OpenWrt SSH 部署
+│   ├── engine/                        SingBoxEngine 抽象与 FFI/进程/移动端实现、核心下载
+│   ├── models/                        AppSettings、ProfileEntry、ProxyNode、遥测模型
+│   ├── net/                           端口占用探测与进程定位
+│   ├── parser/                        分享链接 / Base64 / 原生 JSON 订阅解析
+│   ├── storage/                       JSON 原子持久化
+│   ├── substore/                      Sub-Store Node 子进程托管
+│   ├── system_proxy/                  macOS/Windows/Linux 系统代理
+│   └── tun/                           macOS setuid TUN 助手安装与启停
+├── state/app_controller.dart          全局状态编排（ChangeNotifier）
+└── ui/
+    ├── shell/                         响应式主框架：≥820px 桌面侧边栏，<820px 移动底部导航
+    ├── screens/                       10 个页面（控制台、策略组、订阅与配置、实时连接、内核日志、路由与 DNS、核心设置、模板与部署、Sub-Store、核心管理）
+    ├── widgets/                       通用组件、流量图、信号链路卡、端口冲突对话框
+    └── theme/                         MerdianColors 亮/暗双主题、等宽数字样式
+
+scripts/                               构建与打包（build_core / ci_patch_gomobile / build_android / package_windows）
+tool/                                  开发辅助：ffi_smoke.dart、verify_real_profile.dart、内嵌 Sub-Store 资源
+test/                                  领域单测、Widget 测试、Golden 视觉回归
+docs/                                  分组模板说明与完整示例
+native/                                各平台生成的核心动态库与 macOS TUN 助手（不入库）
+```
+
+关键文件：
+
+- `lib/core/config/config_synthesizer.dart` — 运行配置的合成入口。
+- `lib/core/config/builtin_template.dart` — 分组增强模板（地区组 + 应用组）。
+- `lib/core/config/dns_route_builder.dart` — `DnsRule` / `RouteRule` 模型、默认规则与 sing-box v1.14 规则构建。
+- `lib/core/config/route_editor.dart` — 纯 Dart 的配置编辑器（策略组/路由规则增删改排序）。
+- `lib/core/config/subscribe_template.dart` — 内置模板目录（`tun-full`、`grouped`、`rule-lite`）。
+- `lib/core/config/subscribe_template_synthesizer.dart` — 模板占位符、过滤、字段归一化。
+- `lib/core/config/template_fetcher.dart` — 远程模板拉取与多格式解析。
+- `lib/state/app_controller.dart` — 全局状态的唯一持有者。
+- `lib/ui/shell/merdian_shell.dart` — 桌面/移动两套导航的唯一入口。
+
+---
+
+## 4. 架构硬约束
+
+### 4.1 运行配置只有一个合成入口
+
+启动、热重载、检视运行配置，都必须走 `ConfigSynthesizer.synthesize(profile:, settings:)`，不要另写一套拼装逻辑。模板页的生成走 `SubscribeTemplateSynthesizer`，两条路径不要互相复制。
+
+`ConfigSynthesizer.synthesize` 的分支顺序是固定的：
+
+1. `profile.hasRawJson` → `_patchRawConfig`：保留用户/订阅自带配置，只做安全清理和必要的控制面注入。
+2. `settings.groupedTemplate == true` → `BuiltinTemplate.synthesize`：地区/应用分组模板。
+3. 其他 → `buildConfigMap`：标准精简配置。
+
+其中 `_patchRawConfig` 只做这些事：清理每个 outbound 的 `tls` 非法字段；注入/覆盖 `experimental.clash_api`（地址、secret、默认模式）；按 `tunEnabled` 增删 TUN inbound。它**不会**重写用户的 DNS/路由规则——不要误以为它会应用全部 `AppSettings`。
+
+### 4.2 配置必须能被真实内核接受
+
+- 所有 outbound 在进入配置前经过 `ProxyNode.sanitizeOutbound`，剥离 Clash-Meta 专有字段（如 `certificate_sha256`）。新增订阅解析逻辑时不要绕过它。
+- **禁止生成指向不存在的 tag 的引用**：`selector` 成员、`urltest` 成员、规则 `outbound`、`route.final`、DNS 服务器 tag 都必须真实存在。最小配置只有 `direct` 时，不要强行注入 `proxy`。
+- DNS/路由规则的顺序有意义（如 `sniff` → `hijack-dns` → 私有网段直连 → `clash_mode` → 用户规则 → `final`），改动前先读 `config_synthesizer.dart` 中的注释。
+- 改模板、DNS/路由构建器或字段归一化后，必须跑 `flutter test test/builtin_template_test.dart`（真实内核校验）。Dart 层看不出 `dns.servers[].strategy` 这类非法字段，只有内核能拒绝。
+
+### 4.3 状态与存储
+
+- `AppController` 是全局状态的单一事实源：设置、订阅、活动配置、内核状态、流量/连接/日志、`StorageService` 实例都在这里。
+- **页面不要直接 `StorageService()`**。必须用 `controller.storage`，否则会丢掉测试注入的 `overrideBaseDir`，读写宿主机真实用户目录。`TemplateDeployScreen` 已按这个方式实现。
+- 持久化文件位于应用数据目录（macOS `~/Library/Application Support/dev.merdian.singbox`、Windows `%APPDATA%\dev.merdian.singbox`、Linux `$XDG_DATA_HOME/dev.merdian.singbox`、移动端由原生 `getDataDir` 提供）：`settings.json`、`profiles.json`、`active_profile.txt`、`templates.json`、`deploy_settings.json`，运行目录为 `<base>/runtime`。
+- 写 JSON 用「临时文件 + rename」的原子写法（`*.tmp`），新增持久化文件时沿用。
+- 会缓存表单或预览的 `StatefulWidget`（路由、模板部署、设置等）要在 `initState` 里 `controller.addListener(...)`、`dispose` 里移除，保证跨页面修改后立即同步。
+
+### 4.4 引擎抽象与选择
+
+统一接口是 `lib/core/engine/sing_box_engine.dart`，实现有三个：
+
+- `FfiSingBoxEngine` — 桌面内嵌；库路径在构造时解析一次（Go 核心启动时会 `chdir` 到 workDir，之后相对路径会失效）。
+- `SubprocessSingBoxEngine` — 外部进程；只认显式路径和托管目录，禁止恢复 PATH 扫描。
+- `MobileMethodChannelEngine` — Android/iOS 原生 VPN。
+
+选择逻辑在 `AppController._resolveEngine()`：移动端宿主固定走 mobile；桌面 `auto` 优先 FFI，不可用再回退进程，最后仍返回 FFI（启动时会给出缺库错误）。测试里若要绕过 FFI 的 `Isolate.run`，把 `enginePreference` 设为 `externalProcess`。
+
+### 4.5 平台差异
+
+- 判断移动端用 `AppSettings.isMobileHost` / `effectiveMobilePlatform`，不要散落 `Platform.isAndroid || Platform.isIOS`。测试通过 `AppSettings.debugPlatformOverride` 注入平台，**必须在 `tearDown` 中复位为 `null`**。
+- macOS TUN 需要真实 `euid 0`：通过一次性管理员授权安装 setuid-root 助手，之后普通用户启动。不要改回 `osascript` 直接运行核心——它只是认证用户，进程仍是 uid 501，创建 utun 会失败。
+- Linux TUN 需要 root；Android/iOS 走系统 VPN 授权。
+- Sub-Store 的 WebView 仅 Windows 支持，其他平台显示「当前平台不支持内嵌 WebView（仅 Windows）」，不要新增跨平台 WebView 依赖。
+- 系统代理实现按平台分派：macOS `networksetup`、Windows `reg`、Linux `gsettings`。
+
+### 4.6 Sub-Store 与 OpenWrt
+
+- `SubStoreService` 负责定位 Node、入口脚本和前端目录，启动前用 `PortInspector` 检查端口，退出时由 `main.dart` 优雅停止。健康检查实际顺序是 `/api/utils/env` → `/`。
+- Sub-Store 的订阅和 token 存在它自己的数据目录，Merdian 不记录、不序列化任何密钥。
+- `OpenWrtDeployer` 的密码只保存在本机 `deploy_settings.json`；SSH 密码通过 stdin/环境变量传递，不写入命令行参数、不写日志。Windows 用临时 `SSH_ASKPASS` 脚本，密码只经 `MERDIAN_SSH_PASSWORD` 环境变量传入。
+- 托管核心目录由 `CoreDownloadService` 维护：`<base>/core`，仓库默认 `SagerNet/sing-box`，支持 Release/Alpha 双通道。
+
+---
+
+## 5. 代码与 UI 规范
+
+### 5.1 Dart
+
+- 遵循 `flutter_lints`；保持 2 空格缩进、尾随逗号、`const` 优先。`flutter analyze` 必须干净。
+- `lib/core/` 是纯 Dart 领域层，不要 import `flutter/material.dart` 或任何 UI 页面；需要平台判断时用 `dart:io` / `AppSettings`。
+- 业务逻辑放 `lib/core/`，页面只做展示与交互编排；可测试的纯逻辑（如 `route_editor.dart`）不要依赖 Flutter。
+- 新增模型手写 `fromJson` / `toJson` / `copyWith`，不要引入代码生成。
+- 库代码不要用 `print`；需要日志时通过 `AppController` 的日志入口或引擎日志。
+- 注释解释「为什么」而非「做了什么」；涉及平台坑、字段兼容、顺序依赖的地方必须留注释。项目以中文注释和中文文案为主，专有名词保留英文。
+
+### 5.2 UI 与主题
+
+- 颜色/边框/阴影一律取 `MerdianColors`（`context.mc`）的 token，不要硬编码颜色；亮暗主题都要成立。
+- 数字使用等宽 tabular figures；主强调色是信号蓝，绿色/橙色/红色只用于状态语义（延迟、告警、错误）。
+- 桌面断点 `820px`：以上是侧边栏布局，以下是移动底部导航。改动顶栏、导航或卡片后，确保 `360×800`（`test/android_layout_test.dart`）无溢出。
+- 页面标题与导航名称统一为：控制台、策略组、实时连接、内核日志、订阅与配置、路由与 DNS、核心设置、模板与部署、Sub-Store、核心管理。不要在不同页面给同一功能起不同名字。
+- 统一流量文案：实时流量图标题用「实时流量」，徽章用「最近 60 秒」；节点页与导航用「策略组」；不要恢复旧的「节点矩阵」「实时吞吐示波器」「出站节点快速矩阵」。
+- 「路由与 DNS」页有 4 个页签：DNS 设置、DNS 规则、路由策略、路由规则；「模板与部署」页有 3 个页签：模板生成、OpenWrt 部署、路由编辑。改页签结构时同步更新测试和本文件。
+
+### 5.3 依赖与打包
+
+- **不要引入会在 `ios/` / `macos/` 生成 CocoaPods `Podfile` 的第三方插件**（如 `path_provider`、`shared_preferences`、`url_launcher`）。路径、存储、系统代理、VPN 都用 `dart:io` 或项目自有 MethodChannel。
+- 需要新依赖时先确认是纯 Dart 且体积可控；不要为了一个工具函数引入大型包。
+- 生成物不入库：`native/*/libboxcore.*`、`native/macos/merdian-tun-helper`、`android/app/libs/boxcore.aar`、`ios/Frameworks/Boxcore.xcframework/`、`build/`、`dist/`、`tool/substore/node.exe`。
+
+---
+
+## 6. 测试注意事项
+
+1. **`testWidgets` 的 fake-async 陷阱**：真实文件 IO、子进程、`Isolate.run`（FFI）在测试体内直接 `await` 会挂起。需要初始化 `AppController` 或写种子数据时，放到 `setUpAll`，或用 `await tester.runAsync(() async { ... })` 包裹。
+2. **不要读写真实用户目录**：用 `StorageService(overrideBaseDir: <测试目录>)` 注入。`Directory.systemTemp.createTemp()` 在 `testWidgets` 内可能挂起（README 已记录），优先用固定测试目录或 `createTempSync`。
+3. **平台覆盖要复位**：`AppSettings.debugPlatformOverride = TargetPlatform.android` 后，在 `tearDown` 里设回 `null`。
+4. **Golden 是视觉契约**：只有有意改 UI 时才 `--update-goldens`，提交前检查图片 diff，避免把布局回归一起提交。测试环境字体有限，中文可能显示为方块，这是已知现象。
+5. **配置类改动要过真实内核**：模板、DNS/路由、订阅字段清理，至少跑 `test/builtin_template_test.dart`；发布前再跑 `dart run tool/ffi_smoke.dart`。
+6. **新增页面/页签**：补一个 smoke-render 或 golden 用例，并确认窄屏不溢出。
+
+提交前的最低验证：
+
+```bash
+flutter analyze
+flutter test test/core_domain_test.dart test/builtin_template_test.dart test/route_editor_test.dart
+# 若改了 UI，再跑对应页面测试与 golden
+```
+
+---
+
+## 7. 提交与协作
+
+- 使用 Conventional Commits：`feat(scope): 中文摘要`、`fix(scope): ...`、`refactor(scope): ...`、`test: ...`、`chore(scope): ...`。scope 用模块名（`build`、`core`、`config`、`template`、`substore`、`ui`、`routing` 等）。
+- 一个提交只做一件事；行为变化附带测试；修 bug 时在提交正文说明触发条件和验证方式。
+- 提交前跑 `flutter analyze` 和相关测试；配置/模板改动必须包含真实内核校验结果。
+- 不要提交密钥、订阅链接、`deploy_settings.json`、Sub-Store 数据或任何本地运行时文件。
+- 除非用户明确要求，不要 force-push，不要改写共享分支历史。
+- 行为、命令或架构约束变化时，同步更新 `README.md` / `docs/` / 本文件。
+
+---
+
+## 8. 已知坑位速查
+
+| 症状 | 原因 / 处理 |
+| --- | --- |
+| `gomobile bind` 报 `unable to import bind` | gomobile v0.1.12 丢失 `GOPATH`/`GOMODCACHE`；先跑 `bash scripts/ci_patch_gomobile.sh` |
+| Go 编译报 `linkname` 相关错误 | 缺 `badlinkname,tfogo_checklinkname0` 标签或 `-ldflags "-checklinkname=0"` |
+| Android 构建卡在下载 NDK / 报缺 `source.properties` | `scripts/build_android.sh` 会钉住 `local.properties` 并校验 NDK；删除不完整 NDK 目录后重跑 |
+| Gradle 卡在下载 `gradle-*-all.zip` | 使用 `scripts/build_android.sh`，复用 `MERDIAN_DEV_ENV/.gradle` 的本地发行版 |
+| macOS 开 TUN 报 `Connect: operation not permitted` | 进程没有真实 `euid 0`；确认 setuid 助手已安装且权限为 `root:wheel` + `4755` |
+| FFI 引擎找不到 `.dylib/.so/.dll` | 先 `bash scripts/build_core.sh host`；核心启动会 `chdir`，库路径只解析一次 |
+| 内部配置看起来合法，sing-box 却拒绝 | 用真实内核校验；常见是 Clash 专有字段、非法 DNS 字段或不存在的 tag 引用 |
+| 策略组里多出 `GLOBAL` | Clash API 自动注入的全局组；`displayGroups` 已过滤，不要在 UI 里重复展示 |
+| Sub-Store 页空白 | 非 Windows 不支持内嵌 WebView；Windows 上检查 Node、`tool/substore/substore.js` 与端口占用 |
+| Golden 中文变方块 | 测试字体限制，不是应用问题；基准图由 `ui_snapshot_test` 注册系统字体生成 |
+| 测试挂起 | `testWidgets` 中 await 真实 IO / FFI；改用 `runAsync` / `setUpAll`，并检查 `overrideBaseDir` |
+
+---
+
+## 9. 相关文档
+
+- `README.md` — 功能、环境要求、平台限制与打包说明（部分段落可能滞后）。
+- `docs/分组模板说明.md` — 分组增强模板的出站、DNS、路由结构与验证方式。
+- `docs/template-example.json` — 完整模板示例。
+- `tool/ffi_smoke.dart` — 真实内核端到端冒烟脚本。
+- `.github/workflows/build.yml` — 发布流水线的唯一事实源。
