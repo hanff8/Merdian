@@ -1,0 +1,189 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:merdian/core/models/app_settings.dart';
+import 'package:merdian/core/models/profile_entry.dart';
+import 'package:merdian/core/models/proxy_node.dart';
+import 'package:merdian/core/storage/storage_service.dart';
+import 'package:merdian/state/app_controller.dart';
+import 'package:merdian/ui/screens/nodes_screen.dart';
+import 'package:merdian/ui/theme/merdian_theme.dart';
+
+/// 「策略组」页卡片布局测试。
+///
+/// 与 strategy_groups_test 一样构造一个不碰真实内核的 AppController：
+/// 注入临时目录 + 外部进程引擎，未连接时 `displayGroups` 从当前生效配置
+/// 推导 selector / urltest。
+
+Future<AppController> _initController(String name) async {
+  final dir = Directory.systemTemp.createTempSync('merdian_nodes_layout_$name');
+  final storage = StorageService(overrideBaseDir: dir.path);
+  await storage.saveSettings(
+    const AppSettings(enginePreference: EngineDriverPreference.externalProcess),
+  );
+  await storage.saveProfiles([_rawProfile()]);
+  await storage.saveActiveProfileId('raw-groups');
+
+  final controller = AppController(
+    storage: StorageService(overrideBaseDir: dir.path),
+  );
+  await controller.initialize();
+  addTearDown(() {
+    controller.dispose();
+    try {
+      dir.deleteSync(recursive: true);
+    } catch (_) {}
+  });
+  return controller;
+}
+
+/// selector `proxy`（成员 a/b/direct）+ urltest `auto`（成员 a/b）。
+/// 节点元数据同时挂在 profile.nodes 上，让成员小块能显示协议与服务器。
+ProfileEntry _rawProfile() {
+  const nodeA = ProxyNode(
+    tag: 'a',
+    protocol: 'vless',
+    server: 'a.example.net',
+    serverPort: 443,
+  );
+  const nodeB = ProxyNode(
+    tag: 'b',
+    protocol: 'trojan',
+    server: 'b.example.net',
+    serverPort: 443,
+  );
+  return ProfileEntry(
+    id: 'raw-groups',
+    name: 'raw-groups',
+    kind: ProfileKind.localConfig,
+    updatedAt: DateTime(2026, 12, 5),
+    rawSingBoxJson: jsonEncode({
+      'outbounds': [
+        {
+          'type': 'selector',
+          'tag': 'proxy',
+          'outbounds': ['a', 'b', 'direct'],
+          'default': 'a',
+        },
+        {
+          'type': 'urltest',
+          'tag': 'auto',
+          'outbounds': ['a', 'b'],
+        },
+        {'type': 'direct', 'tag': 'direct'},
+        {'type': 'vless', 'tag': 'a', 'server': 'a.example.net'},
+        {'type': 'trojan', 'tag': 'b', 'server': 'b.example.net'},
+      ],
+    }),
+    nodes: const [nodeA, nodeB],
+  );
+}
+
+Future<void> _pumpScreen(WidgetTester tester, AppController controller) async {
+  tester.view.physicalSize = const Size(1440, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(() {
+    tester.view.resetPhysicalSize();
+    tester.view.resetDevicePixelRatio();
+  });
+
+  await tester.pumpWidget(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: MerdianTheme.build(dark: false),
+      // main.dart 用 ListenableBuilder 包住整个 shell；这里同样跟随
+      // controller 通知重建，才能验证点击成员后的选中态刷新。
+      home: Scaffold(
+        body: ListenableBuilder(
+          listenable: controller,
+          builder: (context, _) => NodesScreen(controller: controller),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  late AppController layoutController;
+  late AppController selectController;
+  late AppController urlTestController;
+
+  setUpAll(() async {
+    layoutController = await _initController('layout');
+    selectController = await _initController('select');
+    urlTestController = await _initController('urltest');
+  });
+
+  testWidgets('渲染组名与类型，默认展开 proxy', (tester) async {
+    await _pumpScreen(tester, layoutController);
+
+    // 两张组卡片：proxy(Selector) 与 auto(URLTest)。
+    expect(find.text('proxy'), findsOneWidget);
+    expect(find.text('auto'), findsOneWidget);
+    expect(find.text('Selector'), findsOneWidget);
+    expect(find.text('URLTest'), findsOneWidget);
+
+    // 默认只展开 proxy：成员 a/b/direct 可见，auto 的成员不可见。
+    expect(find.byKey(const ValueKey('member-proxy-a')), findsOneWidget);
+    expect(find.byKey(const ValueKey('member-proxy-b')), findsOneWidget);
+    expect(find.byKey(const ValueKey('member-proxy-direct')), findsOneWidget);
+    expect(find.byKey(const ValueKey('member-auto-a')), findsNothing);
+    expect(find.byKey(const ValueKey('member-auto-b')), findsNothing);
+
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('点击成员触发 selectOutbound，选中态跟随 controller', (tester) async {
+    await _pumpScreen(tester, selectController);
+
+    final before = tester.widget<Text>(
+      find.byKey(const ValueKey('group-now-proxy')),
+    );
+    expect(before.data, 'a');
+
+    await tester.tap(find.byKey(const ValueKey('member-proxy-b')));
+    await tester.pump();
+
+    // 点击已同步更新 controller 内的 profile；selectOutbound 末尾的落盘与
+    // notifyListeners 是真实 IO，fake-async 不会推进，所以这里用 controller
+    // 状态断言点击已生效，再重新挂载页面验证 UI 读取的是最新状态。
+    expect(selectController.activeProfile?.selectedOutboundTag, 'b');
+
+    await _pumpScreen(tester, selectController);
+
+    final proxy = selectController.displayGroups.firstWhere(
+      (g) => g.name == 'proxy',
+    );
+    expect(proxy.now, 'b');
+    expect(selectController.activeProfile?.selectedOutboundTag, 'b');
+
+    final after = tester.widget<Text>(
+      find.byKey(const ValueKey('group-now-proxy')),
+    );
+    expect(after.data, 'b');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('URLTest 组成员只读，点击不会切换出站', (tester) async {
+    await _pumpScreen(tester, urlTestController);
+
+    // 先展开 auto，再点它的成员。
+    await tester.tap(find.byKey(const ValueKey('group-header-auto')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('member-auto-a')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('member-auto-a')));
+    await tester.pumpAndSettle();
+
+    final auto = urlTestController.displayGroups.firstWhere(
+      (g) => g.name == 'auto',
+    );
+    expect(auto.now, 'a');
+    expect(urlTestController.activeProfile?.selectedOutboundTag, '');
+    expect(tester.takeException(), isNull);
+  });
+}
