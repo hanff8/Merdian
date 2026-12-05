@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:merdian/core/engine/ffi_engine.dart';
+import 'package:merdian/core/engine/subprocess_engine.dart';
 import 'package:merdian/core/models/app_settings.dart';
 import 'package:merdian/core/models/profile_entry.dart';
 import 'package:merdian/core/models/proxy_node.dart';
@@ -319,6 +321,16 @@ void main() {
         });
 
         final controller = _controllers['${entry.key}_$themeName']!;
+
+        // 设置页的「内嵌动态库 / 外部可执行文件」状态行会进 golden，而真实探测
+        // 结果取决于开发机上有没有 native/*/boxcore.dll 或托管核心。不钉死就
+        // 「有库的机器红、没库的机器绿」。基准图拍的是「未找到」，这里照此模拟。
+        FfiSingBoxEngine.debugSimulateMissingLibrary = true;
+        SubprocessSingBoxEngine.debugSimulateMissingBinary = true;
+        addTearDown(() {
+          FfiSingBoxEngine.debugSimulateMissingLibrary = false;
+          SubprocessSingBoxEngine.debugSimulateMissingBinary = false;
+        });
 
         await tester.pumpWidget(_wrap(entry.value(controller), dark: dark));
         await tester.pumpAndSettle();

@@ -92,7 +92,16 @@ class FfiSingBoxEngine implements SingBoxEngine {
   @override
   String get driverLabel => '内嵌 Go 核心 (libbox FFI)';
 
+  /// 测试用：置为 true 时所有探测都返回 null。
+  ///
+  /// 「内嵌动态库已检测 / 未找到」这类状态行会出现在 golden 里，而探测结果
+  /// 取决于开发机上有没有 `native/windows/boxcore.dll`。不钉死就会「本地有库
+  /// 就红、CI 没库就绿」。golden 用例把它设成 true（代表「未找到」），
+  /// tearDown 复位。不要在产品代码里碰它。
+  static bool debugSimulateMissingLibrary = false;
+
   static String? resolveLibraryPath({String customPath = ''}) {
+    if (debugSimulateMissingLibrary) return null;
     if (customPath.trim().isNotEmpty) {
       final custom = File(customPath.trim());
       if (custom.existsSync()) return custom.resolveSymbolicLinksSync();

@@ -36,10 +36,17 @@ class SubprocessSingBoxEngine implements SingBoxEngine {
   /// 以及 PATH。问题是 GUI 与核心常常同名（同为 `merdian.exe` / `sing-box`），
   /// 自动探测会把别的实例当成核心拉起来，导致端口冲突和"杀错进程"。
   /// 现在改为显式来源，避免这类误伤。
+  ///
+  /// 测试用：[debugSimulateMissingBinary] 置为 true 时所有探测都返回 null。
+  /// 与 `FfiSingBoxEngine.debugSimulateMissingLibrary` 同理——探测状态行进了
+  /// golden，而结果随开发机上的核心文件变化。golden 用例里钉成「未找到」。
+  static bool debugSimulateMissingBinary = false;
+
   static String? resolveBinaryPath({
     String customPath = '',
     String managedDir = '',
   }) {
+    if (debugSimulateMissingBinary) return null;
     final trimmed = customPath.trim();
     if (trimmed.isNotEmpty && File(trimmed).existsSync()) {
       return trimmed;
