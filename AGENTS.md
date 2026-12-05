@@ -60,6 +60,7 @@ flutter test
 
 # 按领域分组跑（推荐）
 flutter test test/core_domain_test.dart test/dns_route_synthesizer_test.dart
+flutter test test/config_policy_test.dart test/template_deploy_actions_test.dart
 flutter test test/route_editor_test.dart test/routing_screen_smoke_test.dart
 flutter test test/builtin_template_test.dart
 flutter test test/subscribe_template_synthesizer_test.dart test/grouped_template_synthesis_test.dart
@@ -150,7 +151,7 @@ lib/
 ├── main.dart                          应用入口：桌面窗口、AppController 初始化、退出时停核/停 Sub-Store
 ├── core/                              纯领域与基础设施（不要在这里 import UI）
 │   ├── clash_api/                     Clash API HTTP/WS 客户端、批量测速
-│   ├── config/                        配置合成、DNS/路由规则、模板、路由编辑
+│   ├── config/                        配置合成、共享配置策略、DNS/路由规则、模板、路由编辑
 │   ├── deploy/                        OpenWrt SSH 部署
 │   ├── engine/                        SingBoxEngine 抽象与 FFI/进程/移动端实现、核心下载
 │   ├── models/                        AppSettings、ProfileEntry、ProxyNode、遥测模型
@@ -177,7 +178,10 @@ native/                                各平台生成的核心动态库与 macO
 关键文件：
 
 - `lib/core/config/config_synthesizer.dart` — 运行配置的合成入口。
+- `lib/core/config/config_policy.dart` — 所有合成路径共用的「设置 → sing-box 配置」策略单一真源（DNS/路由规则、TUN、clash_api、设置覆盖）。
 - `lib/core/config/builtin_template.dart` — 分组增强模板（地区组 + 应用组）。
+- `lib/core/config/node_grouper.dart` — 17 个地区的关键字/缩写识别。
+- `lib/core/config/app_grouper.dart` — 8 类应用的域名分组表。
 - `lib/core/config/dns_route_builder.dart` — `DnsRule` / `RouteRule` 模型、默认规则与 sing-box v1.14 规则构建。
 - `lib/core/config/route_editor.dart` — 纯 Dart 的配置编辑器（策略组/路由规则增删改排序）。
 - `lib/core/config/subscribe_template.dart` — 内置模板目录（`tun-full`、`grouped`、`rule-lite`）。
@@ -192,21 +196,32 @@ native/                                各平台生成的核心动态库与 macO
 
 ### 4.1 运行配置只有一个合成入口
 
-启动、热重载、检视运行配置，都必须走 `ConfigSynthesizer.synthesize(profile:, settings:)`，不要另写一套拼装逻辑。模板页的生成走 `SubscribeTemplateSynthesizer`，两条路径不要互相复制。
+启动、热重载、检视运行配置、模板预览/导入/部署，都必须走 `ConfigSynthesizer.synthesize(...)`，不要另写一套拼装逻辑。模板页的生成最终由 `SubscribeTemplateSynthesizer` 完成，统一入口通过 `ConfigSynthesizer.synthesizeTemplate` 转发。
 
 `ConfigSynthesizer.synthesize` 的分支顺序是固定的：
 
-1. `profile.hasRawJson` → `_patchRawConfig`：保留用户/订阅自带配置，只做安全清理和必要的控制面注入。
-2. `settings.groupedTemplate == true` → `BuiltinTemplate.synthesize`：地区/应用分组模板。
-3. 其他 → `buildConfigMap`：标准精简配置。
+1. `template != null` → `ConfigSynthesizer.synthesizeTemplate`（最高优先级）：模板页的预览、导入运行配置与 OpenWrt 部署使用同一份结果。
+2. `profile.hasRawJson` → `_patchRawConfig`：保留用户/订阅自带配置，再做设置覆盖与安全清理。
+3. `settings.groupedTemplate == true` → `BuiltinTemplate.synthesize`：地区/应用分组模板。
+4. 其他 → `buildConfigMap`：标准精简配置。
 
-其中 `_patchRawConfig` 只做这些事：清理每个 outbound 的 `tls` 非法字段；注入/覆盖 `experimental.clash_api`（地址、secret、默认模式）；按 `tunEnabled` 增删 TUN inbound。它**不会**重写用户的 DNS/路由规则——不要误以为它会应用全部 `AppSettings`。
+`lib/core/config/config_policy.dart` 是所有路径共用的「设置 → sing-box 配置」规则，不要在某个合成器里再复制一份。
+
+`_patchRawConfig` 不再只是清理 TLS：它先调用 `ProxyNode.sanitizeOutbound` 清理 outbound 的非法 `tls` 字段，再调用 `applySettingsOverlay(root, settings, origin: ConfigOrigin.raw)`。覆盖层会：
+
+- 写入 `log.level`，并开启 `timestamp`；
+- 移除已有的 Mixed/TUN inbound，按设置重建 `buildAppInbounds`（Mixed + 可选 TUN），保留其他 inbound；
+- 覆盖 `experimental.clash_api` 的 App 管理字段（地址、secret、默认模式），保留 `external_ui` 等扩展项；
+- 合并用户 DNS/route 规则（跳过指向不存在 server/outbound tag 的规则），校准 `dns.final` 与 `route.final`，同步 `independent_cache` 与 `auto_detect_interface`；
+- `dnsEnabled == false` 时删除 `dns` 块及残留的 `route.default_domain_resolver`。
+
+因此原生 JSON 也会跟随 `AppSettings`，不要再假设它会完全绕过设置。
 
 ### 4.2 配置必须能被真实内核接受
 
 - 所有 outbound 在进入配置前经过 `ProxyNode.sanitizeOutbound`，剥离 Clash-Meta 专有字段（如 `certificate_sha256`）。新增订阅解析逻辑时不要绕过它。
 - **禁止生成指向不存在的 tag 的引用**：`selector` 成员、`urltest` 成员、规则 `outbound`、`route.final`、DNS 服务器 tag 都必须真实存在。最小配置只有 `direct` 时，不要强行注入 `proxy`。
-- DNS/路由规则的顺序有意义（如 `sniff` → `hijack-dns` → 私有网段直连 → `clash_mode` → 用户规则 → `final`），改动前先读 `config_synthesizer.dart` 中的注释。
+- DNS/路由规则的顺序有意义（如 `sniff` → `hijack-dns` → 私有网段直连 → `clash_mode` → 用户规则 → `final`），改动前先读 `config_policy.dart` 与 `config_synthesizer.dart` 中的注释。
 - 改模板、DNS/路由构建器或字段归一化后，必须跑 `flutter test test/builtin_template_test.dart`（真实内核校验）。Dart 层看不出 `dns.servers[].strategy` 这类非法字段，只有内核能拒绝。
 
 ### 4.3 状态与存储
@@ -262,7 +277,7 @@ native/                                各平台生成的核心动态库与 macO
 - 桌面断点 `820px`：以上是侧边栏布局，以下是移动底部导航。改动顶栏、导航或卡片后，确保 `360×800`（`test/android_layout_test.dart`）无溢出。
 - 页面标题与导航名称统一为：控制台、策略组、实时连接、内核日志、订阅与配置、路由与 DNS、核心设置、模板与部署、Sub-Store、核心管理。不要在不同页面给同一功能起不同名字。
 - 统一流量文案：实时流量图标题用「实时流量」，徽章用「最近 60 秒」；节点页与导航用「策略组」；不要恢复旧的「节点矩阵」「实时吞吐示波器」「出站节点快速矩阵」。
-- 「路由与 DNS」页有 4 个页签：DNS 设置、DNS 规则、路由策略、路由规则；「模板与部署」页有 3 个页签：模板生成、OpenWrt 部署、路由编辑。改页签结构时同步更新测试和本文件。
+- 「路由与 DNS」页有 5 个页签：DNS 设置、DNS 规则、路由策略、路由规则、路由编辑；「模板与部署」页有 2 个页签：模板生成、OpenWrt 部署。改页签结构时同步更新测试和本文件。
 
 ### 5.3 依赖与打包
 
