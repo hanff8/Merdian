@@ -61,9 +61,8 @@ app.*.map.json
 /test/failures/
 
 # 真实内核 start 用例的固定工作目录：Go 内核 chdir 后本进程内删不掉，
-# 由系统临时目录/版本库忽略，不进提交。
-/test/tmp_importer_start/
-/test/tmp_core_fix_start/
+# 由系统临时目录/版本库忽略，不进提交。测试会生成 test/tmp_* 各种目录，统一通配。
+/test/tmp_*/
 .team/
 
 # Sub-Store runtime data (local test)

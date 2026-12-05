@@ -106,6 +106,8 @@ bash scripts/build_core.sh ios       # -> ios/Frameworks/Boxcore.xcframework
 
 ```bash
 # FFI -> 内嵌 sing-box -> Clash API（先构建本机核心库）
+# 注意：该脚本目前无法用 dart run 执行（dart:ui 不可用，见「6. 测试注意事项」第 5 条），
+# 等效验证请用 flutter test 的真实内核 start 用例。
 dart run tool/ffi_smoke.dart
 
 # 桌面运行（先构建对应平台核心库）
@@ -324,7 +326,7 @@ native/                                各平台生成的核心动态库与 macO
 2. **不要读写真实用户目录**：用 `StorageService(overrideBaseDir: <测试目录>)` 注入。`Directory.systemTemp.createTemp()` 在 `testWidgets` 内可能挂起（README 已记录），优先用固定测试目录或 `createTempSync`。
 3. **平台覆盖要复位**：`AppSettings.debugPlatformOverride = TargetPlatform.android` 后，在 `tearDown` 里设回 `null`。
 4. **Golden 是视觉契约**：只有有意改 UI 时才 `--update-goldens`，提交前检查图片 diff，避免把布局回归一起提交。测试环境字体有限，中文可能显示为方块，这是已知现象。
-5. **配置类改动要过真实内核**：模板、DNS/路由、订阅字段清理，至少跑 `test/builtin_template_test.dart`；发布前再跑 `dart run tool/ffi_smoke.dart`。
+5. **配置类改动要过真实内核**：模板、DNS/路由、订阅字段清理，至少跑 `test/builtin_template_test.dart`；发布前用 `flutter test` 里的真实内核 start 用例做等效验证（`test/builtin_template_test.dart` 与 `test/config_policy_test.dart` 中的 start 用例，需要本机已有 `native/<平台>/boxcore.*`）。注意 `dart run tool/ffi_smoke.dart` 目前**无法执行**：脚本经 `package:merdian` 间接引入 `lib/core/models/app_settings.dart` 的 `package:flutter/foundation.dart`，`dart run` 下会报 `Dart library 'dart:ui' is not available on this platform`。脚本保留但不可直接运行；将来要修复，需先把 `TargetPlatform` 从 `app_settings.dart` 剥离，或把脚本改写成 `flutter test` 用例。
 6. **新增页面/页签**：补一个 smoke-render 或 golden 用例，并确认窄屏不溢出。
 
 提交前的最低验证：
@@ -361,6 +363,7 @@ flutter test test/core_domain_test.dart test/builtin_template_test.dart test/rou
 | 内部配置看起来合法，sing-box 却拒绝 | 用真实内核校验；常见是 Clash 专有字段、非法 DNS 字段或不存在的 tag 引用 |
 | `check config` 通过但启动报 `detour to an empty direct outbound makes no sense` | DNS server 的 `detour` 指向了没有任何拨号选项的 `direct` 出站；detour 在拨号器启动时才解析，`check` 抓不到。不要给 DNS 写 `detour: 'direct'`，模板自动 DNS 用 `config_policy.resolveDnsDetour` 判断（`test/builtin_template_test.dart` 有真实 start 用例） |
 | `check config` 通过但启动报 `server not found` / `outbound not found` / `domain resolver not found` | `check` 完全不校验引用，悬空的 DNS 规则、路由规则、`dns.final`、`route.final`、`domain_resolver` 都只在 start 时报错。规则目标必须是配置里真实存在的 tag；验证改动要跑真实 start，不能只看 check |
+| `dart run tool/ffi_smoke.dart` 报 `Dart library 'dart:ui' is not available on this platform` | 脚本经 `app_settings.dart` 间接引入 `package:flutter/foundation.dart`，`dart run` 无法加载 `dart:ui`。脚本无法直接运行，改用 `flutter test` 的真实内核 start 用例验证；详见「6. 测试注意事项」第 5 条 |
 | 策略组里多出 `GLOBAL` | Clash API 自动注入的全局组；`displayGroups` 已过滤，不要在 UI 里重复展示 |
 | Sub-Store 页空白 | 非 Windows 不支持内嵌 WebView；Windows 上检查 Node、`tool/substore/substore.js` 与端口占用 |
 | Golden 中文变方块 | 测试字体限制，不是应用问题；基准图由 `ui_snapshot_test` 注册系统字体生成 |
@@ -373,5 +376,5 @@ flutter test test/core_domain_test.dart test/builtin_template_test.dart test/rou
 - `README.md` — 功能、环境要求、平台限制与打包说明（部分段落可能滞后）。
 - `docs/分组模板说明.md` — 分组增强模板的出站、DNS、路由结构与验证方式。
 - `docs/template-example.json` — 完整模板示例。
-- `tool/ffi_smoke.dart` — 真实内核端到端冒烟脚本。
+- `tool/ffi_smoke.dart` — 真实内核端到端冒烟脚本（保留，但当前无法用 `dart run` 执行，见「6. 测试注意事项」第 5 条）。
 - `.github/workflows/build.yml` — 发布流水线的唯一事实源。
