@@ -135,27 +135,33 @@ void main() {
     await tester.tap(find.textContaining('分组增强模板').last);
     await _settle(tester);
 
-    final texts = find
-        .byType(Text)
-        .evaluate()
-        .map((e) => (e.widget as Text).data)
-        .whereType<String>()
-        .toList();
+    final preview = tester
+        .widgetList<TextField>(find.byType(TextField))
+        .map((field) => field.controller?.text ?? '')
+        .firstWhere(
+          (text) => text.contains('"outbounds"'),
+          orElse: () => '',
+        );
 
     expect(
-      texts.any((t) => t.contains('region-hk')),
-      isTrue,
+      preview,
+      contains('region-hk'),
       reason: '预览应包含香港地区组',
     );
     expect(
-      texts.any((t) => t.contains('app-ai')),
-      isTrue,
+      preview,
+      contains('app-ai'),
       reason: '预览应包含 AI 应用组',
     );
     expect(
-      texts.any((t) => t.contains('region-jp')),
-      isTrue,
+      preview,
+      contains('region-jp'),
       reason: '预览应包含日本地区组',
+    );
+    expect(
+      preview,
+      contains('"connect"'),
+      reason: '预览应包含新的默认出站 connect',
     );
   });
 

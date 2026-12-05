@@ -10,17 +10,18 @@ import 'node_grouper.dart';
 /// 内置模板生成器。
 ///
 /// 在 [ConfigSynthesizer] 的基础上，额外产出：
-///   * 国家/地区分组（每个地区一个 selector + 一个 urltest）
+///   * 国家/地区分组（每个地区一个仅含真实节点的 urltest）
 ///   * 应用分组（流媒体 / AI / 社交 …，每个分组一个 selector）
 ///   * 完整的 DNS 分流（国内外分别解析，避免污染与泄漏）
 ///   * 完整的路由规则（应用 → 地区 → 兜底）
 ///
 /// 设计取舍：
-///   - 应用分组默认全部指向 `proxy`，用户可在 Clash 面板里把某个分组
-///     改到特定地区（例如流媒体改到日本、AI 改到美国）。
-///   - 地区分组内部是 urltest，自动选该地区延迟最低的节点；
-///     某个地区没有节点时整组省略，不生成空组。
-///   - 所有分组都是 `selector`，保证在 Clash API 里可手动切换。
+///   - 分组引用保持单向：app-* → connect → auto / region-* → 真实节点。
+///     不把分组塞进 urltest，也不反向引用 app-*，避免策略回环。
+///   - 应用分组默认指向 `connect`，用户可在 Clash 面板里切到特定地区
+///     （例如流媒体改到日本、AI 改到美国）。
+///   - 某个地区没有节点时整组省略；没有节点时 auto 也省略，
+///     connect/final 退为 direct，不生成空组。
 class BuiltinTemplate {
   BuiltinTemplate._();
 
@@ -47,9 +48,11 @@ class BuiltinTemplate {
     bool includeAppGroups = true,
   }) {
     final nodeOutbounds = profile.nodes
-        .map((n) => ProxyNode.sanitizeOutbound(
-              Map<String, dynamic>.from(n.outboundConfig),
-            ))
+        .map(
+          (n) => ProxyNode.sanitizeOutbound(
+            Map<String, dynamic>.from(n.outboundConfig),
+          ),
+        )
         .where((m) => m.isNotEmpty && (m['tag'] as String?)?.isNotEmpty == true)
         .toList();
 
@@ -63,25 +66,38 @@ class BuiltinTemplate {
 
     // ---- outbounds ------------------------------------------------------
     final outbounds = <Map<String, dynamic>>[];
+    final regionTags = regions.keys.map((r) => 'region-${r.id}').toList();
+    final defaultTarget = hasNodes ? 'connect' : 'direct';
+    final autoTarget = hasNodes ? 'auto' : 'direct';
 
-    // 顶层代理选择器：地区组 + 单节点，统一从这里切。
-    // 应用分组不能放进 master：app-* 已经可以切到 proxy，若 proxy 再包含
-    // app-*，两组会互相引用，在 Clash 面板里表现为「策略回环」。
-    final proxyMembers = <String>[
-      if (hasNodes) 'auto',
-      if (regions.isNotEmpty) 'region-auto',
-      ...regions.keys.map((r) => 'region-${r.id}'),
-      ...nodeTags,
+    // app-* 必须排在 region-* 前。成员只允许 connect、region-* 与 direct，
+    // 不指向 auto 或其他 app 组，保持出站引用方向单一。
+    final appMembers = <String>[
+      if (hasNodes) 'connect',
+      ...regionTags,
       'direct',
     ];
-    outbounds.add({
-      'type': 'selector',
-      'tag': 'proxy',
-      'outbounds': proxyMembers,
-      'default': hasNodes ? 'auto' : 'direct',
-      'interrupt_exist_connections': false,
-    });
+    for (final app in apps) {
+      outbounds.add({
+        'type': 'selector',
+        'tag': 'app-${app.id}',
+        'outbounds': appMembers,
+        'default': defaultTarget,
+        'interrupt_exist_connections': false,
+      });
+    }
 
+    // urltest 只测真实节点，不能再把组 tag 当节点嵌进去。
+    for (final entry in regions.entries) {
+      outbounds.add({
+        'type': 'urltest',
+        'tag': 'region-${entry.key.id}',
+        'outbounds': entry.value,
+        'url': settings.latencyTestUrl,
+        'interval': '3m',
+        'tolerance': 50,
+      });
+    }
     if (hasNodes) {
       outbounds.add({
         'type': 'urltest',
@@ -93,56 +109,30 @@ class BuiltinTemplate {
       });
     }
 
-    // 地区自动选优：把所有地区组再包一层，选出整体最快的地区
-    if (regions.length > 1) {
-      outbounds.add({
-        'type': 'urltest',
-        'tag': 'region-auto',
-        'outbounds': regions.keys.map((r) => 'region-${r.id}').toList(),
-        'url': settings.latencyTestUrl,
-        'interval': '5m',
-        'tolerance': 50,
-      });
-    }
-
-    // 每个地区：selector 包一层 urltest，便于手动固定某地区
-    for (final entry in regions.entries) {
-      final region = entry.key;
-      final members = entry.value;
-      final testTag = 'region-${region.id}-auto';
-      outbounds.add({
-        'type': 'urltest',
-        'tag': testTag,
-        'outbounds': members,
-        'url': settings.latencyTestUrl,
-        'interval': '3m',
-        'tolerance': 50,
-      });
-      outbounds.add({
-        'type': 'selector',
-        'tag': 'region-${region.id}',
-        'outbounds': [testTag, ...members],
-        'default': testTag,
-        'interrupt_exist_connections': false,
-      });
-    }
-
-    // 每个应用分组：默认指向 proxy，用户可改到任一地区组
-    final appSwitchTargets = <String>[
-      'proxy',
-      if (regions.isNotEmpty) 'region-auto',
-      ...regions.keys.map((r) => 'region-${r.id}'),
+    final connectMembers = <String>[
+      if (hasNodes) 'auto',
+      ...regionTags,
       'direct',
     ];
-    for (final app in apps) {
-      outbounds.add({
-        'type': 'selector',
-        'tag': 'app-${app.id}',
-        'outbounds': appSwitchTargets,
-        'default': 'proxy',
-        'interrupt_exist_connections': false,
-      });
-    }
+    outbounds.add({
+      'type': 'selector',
+      'tag': 'connect',
+      'outbounds': connectMembers,
+      'default': autoTarget,
+      'interrupt_exist_connections': false,
+    });
+    outbounds.add({
+      'type': 'selector',
+      'tag': 'final',
+      'outbounds': <String>{
+        'connect',
+        if (hasNodes) 'auto',
+        ...regionTags,
+        'direct',
+      }.toList(),
+      'default': defaultTarget,
+      'interrupt_exist_connections': false,
+    });
 
     outbounds.addAll(nodeOutbounds);
     outbounds.add({'type': 'direct', 'tag': 'direct'});
@@ -164,7 +154,7 @@ class BuiltinTemplate {
         buildDnsServer(
           spec: settings.remoteDns,
           tag: 'dns-remote',
-          detour: 'proxy',
+          detour: 'connect',
           domainResolver: 'dns-direct',
         ),
       {'type': 'local', 'tag': 'dns-local'},
@@ -175,38 +165,38 @@ class BuiltinTemplate {
     final dnsRules = <Map<String, dynamic>>[
       if (hasNodes)
         for (final app in apps)
-          {
-            'domain_suffix': app.domains,
-            'server': 'dns-remote',
-          },
+          {'domain_suffix': app.domains, 'server': 'dns-remote'},
       ...dnsRulePrelude(settings, hasNodes: hasNodes),
       ...userDnsRules(settings),
     ];
 
     // ---- Route ----------------------------------------------------------
     final routeRules = <Map<String, dynamic>>[
-      ...routeRulePrelude(settings, hasNodes: hasNodes),
+      // 应用规则与国内直连之前。这样全局模式下仍然尊重应用分组，
+      // 规则模式下国内流量也不会被误送进代理。
+      for (final rule in routeRulePrelude(settings, hasNodes: hasNodes))
+        rule['outbound'] == 'proxy' ? {...rule, 'outbound': 'connect'} : rule,
       // 应用分组：域名命中即交给对应出站
       for (final app in apps)
-        {
-          'domain_suffix': app.domains,
-          'outbound': 'app-${app.id}',
-        },
+        {'domain_suffix': app.domains, 'outbound': 'app-${app.id}'},
       // 用户在「路由与 DNS」页编辑的结构化规则（默认含国内域名直连）。
-      ...userRouteRules(settings),
+      // 分组模板没有 proxy，用户规则的代理动作统一落到 connect。
+      ...userRouteRules(settings).map(
+        (rule) => rule['outbound'] == 'proxy'
+            ? {...rule, 'outbound': 'connect'}
+            : rule,
+      ),
       // 国内 CIDR 兜底：只在国内直连开启时加入。
       if (settings.bypassLanAndChina)
         {'ip_cidr': _chinaCidrs, 'outbound': 'direct'},
     ];
 
     final dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
-    final routeFinal = effectiveRouteFinal(settings);
+    // 分组模板的兜底固定走 final 选择器；直连模式由 clash_mode 规则处理。
+    const routeFinal = 'final';
 
     return {
-      'log': {
-        'level': settings.logLevel,
-        'timestamp': true,
-      },
+      'log': {'level': settings.logLevel, 'timestamp': true},
       if (settings.dnsEnabled)
         'dns': {
           'servers': dnsServers,
@@ -226,10 +216,7 @@ class BuiltinTemplate {
       },
       'experimental': {
         'clash_api': clashApiSettings(settings),
-        'cache_file': {
-          'enabled': true,
-          'path': 'cache.db',
-        },
+        'cache_file': {'enabled': true, 'path': 'cache.db'},
       },
     };
   }

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:merdian/core/config/outbound_graph.dart';
 import 'package:merdian/core/config/subscribe_template.dart';
 import 'package:merdian/core/engine/ffi_engine.dart';
 import 'package:merdian/core/config/subscribe_template_synthesizer.dart';
@@ -85,16 +86,18 @@ void main() {
     });
 
     test('模板名称与描述可直接展示在下拉框', () {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       expect(t.name, isNotEmpty);
       expect(t.description, isNotEmpty);
       expect(t.isBuiltIn, isTrue);
     });
 
     test('模板体只存标记，不含静态节点', () {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       final decoded = jsonDecode(t.configJson) as Map<String, dynamic>;
       // 动态模板不该带 outbounds，否则会被当成静态模板处理
       expect(decoded.containsKey('outbounds'), isFalse);
@@ -106,8 +109,9 @@ void main() {
     SubscribeTemplateSynthesizer synth() => SubscribeTemplateSynthesizer();
 
     test('生成配置包含地区组', () {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       final r = synth().synthesize(
         template: t,
         profile: _profile(),
@@ -115,16 +119,20 @@ void main() {
         groups: const {},
       );
       final map = jsonDecode(r.configJson) as Map<String, dynamic>;
-      final tags =
-          (map['outbounds'] as List).map((e) => e['tag']).toList();
+      final tags = (map['outbounds'] as List).map((e) => e['tag']).toList();
       expect(tags, contains('region-hk'));
       expect(tags, contains('region-jp'));
       expect(tags, contains('region-us'));
+      expect(tags, contains('connect'));
+      expect(tags, contains('final'));
+      expect(tags, isNot(contains('proxy')));
+      expect(findOutboundGraphIssues(map), isEmpty);
     });
 
     test('生成配置包含应用组', () {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       final r = synth().synthesize(
         template: t,
         profile: _profile(),
@@ -137,8 +145,9 @@ void main() {
     });
 
     test('节点数统计与实际节点一致', () {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       final r = synth().synthesize(
         template: t,
         profile: _profile(),
@@ -150,8 +159,9 @@ void main() {
     });
 
     test('订阅分组里的节点会被合并进来且按 tag 去重', () {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       const extra = ProxyNode(
         tag: '新加坡 01',
         protocol: 'trojan',
@@ -181,8 +191,9 @@ void main() {
     });
 
     test('生成的配置能通过真实内核校验', () async {
-      final t = SubscribeTemplateCatalog.builtIns
-          .firstWhere((x) => x.id == 'grouped');
+      final t = SubscribeTemplateCatalog.builtIns.firstWhere(
+        (x) => x.id == 'grouped',
+      );
       final r = synth().synthesize(
         template: t,
         profile: _profile(),
