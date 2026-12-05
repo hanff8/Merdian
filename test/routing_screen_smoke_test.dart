@@ -55,6 +55,40 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('DNS 设置页签提供「覆盖原配置」开关并写回设置', (tester) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    final controller = AppController(
+      storage: StorageService(overrideBaseDir: '/tmp/merdian-routing-smoke'),
+    );
+    addTearDown(controller.dispose);
+    expect(controller.settings.overrideProfileDnsRoute, isFalse);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('覆盖原配置的 DNS 与路由'), findsOneWidget);
+
+    await tester.tap(find.byType(Switch).first);
+    // updateSettings 里有真实文件 IO，testWidgets 的 fake-async 不会推进它。
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pumpAndSettle();
+
+    expect(controller.settings.overrideProfileDnsRoute, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('路由编辑页签共享模板生成的配置草稿', (tester) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;

@@ -115,47 +115,20 @@ class ConfigSynthesizer {
 
     final inbounds = buildAppInbounds(settings);
 
-    final dnsServers = <Map<String, dynamic>>[
-      // 不写 detour: 'direct'：下面的 direct 出站没有任何拨号选项，
-      // sing-box 会拒绝「detour to an empty direct outbound」。不写 detour
-      // 时 DNS 默认就是直连出去，效果相同。
-      buildDnsServer(
-        spec: settings.directDns,
-        tag: 'dns-direct',
-      ),
-      if (hasNodes)
-        buildDnsServer(
-          spec: settings.remoteDns,
-          tag: 'dns-remote',
-          detour: 'proxy',
-          domainResolver: 'dns-direct',
-        ),
-      {
-        'type': 'local',
-        'tag': 'dns-local',
-      },
-    ];
-
-    // DNS 规则由设置（结构化 dnsRules + 绕过开关）驱动，这里只补
-    // Clash 模式前缀，保证模式切换先于用户规则生效。
-    final dnsRules = <Map<String, dynamic>>[
-      ...dnsRulePrelude(settings, hasNodes: hasNodes),
-      ...userDnsRules(settings),
-    ];
-
-    // Route rules. Order matters — most-specific first, catch-all last:
-    //   sniff → hijack-dns → ip_is_private→direct → clash_mode direct→direct
-    //   → clash_mode global→proxy → user route rules → final.
-    //
-    // 与内置的分组增强模板（模板页）共用同一套前缀/用户规则，
-    // 设置改动在各合成路径下保持一致。
-    final routeRules = <Map<String, dynamic>>[
-      ...routeRulePrelude(settings, hasNodes: hasNodes),
-      ...userRouteRules(settings),
-    ];
-
-    final dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
-    final routeFinal = effectiveRouteFinal(settings);
+    // DNS / 路由规则由设置（结构化规则 + 绕过开关）驱动，块结构在
+    // config_policy 里统一生成；这里只补 Clash 模式前缀，保证模式切换
+    // 先于用户规则生效。精简配置的选择器固定叫 proxy，服务器 tag 也完全
+    // 由 App 决定，所以不需要 requireExistingTags 的那层保护。
+    final dnsBlock = buildGeneratedDnsBlock(
+      settings,
+      hasNodes: hasNodes,
+      proxyTag: logicalProxyTag,
+    );
+    final routeBlock = buildGeneratedRouteBlock(
+      settings,
+      hasNodes: hasNodes,
+      proxyTag: logicalProxyTag,
+    );
 
     return {
       'log': {
@@ -165,22 +138,10 @@ class ConfigSynthesizer {
       // dnsEnabled=false: 省略整个 dns 块（sing-box 会退回系统/直连解析，
       // 避免因缺少自定义 DNS 服务器导致解析失败）。这是二选一的退化策略，
       // 选择了「省略 dns 块」而非「仅保留 local」，语义更贴近“关闭 DNS 接管”。
-      if (settings.dnsEnabled)
-        'dns': {
-          'servers': dnsServers,
-          'rules': dnsRules,
-          'final': dnsFinal,
-          if (settings.dnsIndependentCache) 'independent_cache': true,
-        },
+      if (settings.dnsEnabled) 'dns': dnsBlock,
       'inbounds': inbounds,
       'outbounds': outbounds,
-      'route': {
-        'auto_detect_interface': settings.routeAutoDetectInterface,
-        // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
-        if (settings.dnsEnabled) 'default_domain_resolver': 'dns-direct',
-        'rules': routeRules,
-        'final': routeFinal,
-      },
+      'route': routeBlock,
       'experimental': {
         'clash_api': clashApiSettings(settings),
       },
@@ -206,8 +167,9 @@ class ConfigSynthesizer {
     }
 
     // 原生 JSON 也跟随 App 设置：日志级别、Mixed/TUN 入站、Clash API、
-    // DNS/路由的最终出口与用户规则。这样「检视运行配置」与核心实际加载
-    // 的配置一致，而不再是两份互不相干的 JSON。
+    // DNS/路由的用户规则与最终出口（「覆盖原配置」打开时 DNS/路由规则
+    // 整体替换）。这样「检视运行配置」与核心实际加载的配置一致，
+    // 而不再是两份互不相干的 JSON。
     final patched = applySettingsOverlay(
       root,
       settings,

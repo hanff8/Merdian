@@ -442,6 +442,77 @@ void main() {
     );
 
     test(
+      '「覆盖原配置」生成的 DNS 与路由能通过真实内核 check 与 start',
+      // check config 只做结构校验；DNS server 的 detour 与 domain_resolver
+      // 在拨号器启动时才解析，悬空引用只有真正 start 才会暴露。
+      () async {
+        final engine = FfiSingBoxEngine();
+        if (!await engine.isAvailable()) return;
+        // 避开默认端口，防止与本机正在运行的 Merdian 实例冲突。
+        const settings = AppSettings(
+          mixedPort: 47890,
+          clashApiPort: 49090,
+          overrideProfileDnsRoute: true,
+        );
+        final profile = ProfileEntry(
+          id: 'raw-override',
+          name: 'raw-override',
+          kind: ProfileKind.localConfig,
+          updatedAt: DateTime(2026, 1, 1),
+          rawSingBoxJson: jsonEncode({
+            'outbounds': [
+              // 出站 tag 不叫 proxy / direct，检验映射是否落到真实出站。
+              {'type': 'direct', 'tag': '直连'},
+              {
+                'type': 'vless',
+                'tag': '我的节点',
+                'server': 'hk.example.net',
+                'server_port': 443,
+                'uuid': '11111111-1111-1111-111111111111',
+                // 指向被丢弃的原 DNS 服务器，必须被清理掉。
+                'domain_resolver': 'orig-dns',
+              },
+            ],
+            'dns': {
+              'servers': [
+                {'type': 'udp', 'tag': 'orig-dns', 'server': '9.9.9.9'},
+              ],
+              'rules': [
+                {'domain_suffix': ['orig.example'], 'server': 'orig-dns'},
+              ],
+              'final': 'orig-dns',
+            },
+            'route': {
+              'rules': [
+                {'domain_suffix': ['orig.example'], 'outbound': '我的节点'},
+              ],
+              'final': '我的节点',
+            },
+          }),
+        );
+        final cfg = ConfigSynthesizer.synthesize(
+          profile: profile,
+          settings: settings,
+        );
+        final checkDir = Directory.systemTemp.createTempSync('sb_override_check');
+        try {
+          await engine.checkConfig(cfg, workDir: checkDir.path);
+        } finally {
+          checkDir.deleteSync(recursive: true);
+        }
+        // 内核启动后会 chdir 到 workDir 且 stop 后不切回，目录在本进程内
+        // 无法删除；复用固定目录，交给系统临时目录清理。
+        final dir = Directory(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}merdian_test_core_start',
+        );
+        if (!dir.existsSync()) dir.createSync(recursive: true);
+        await engine.start(cfg, workDir: dir.path);
+        await engine.stop();
+      },
+      timeout: const Timeout(Duration(seconds: 120)),
+    );
+
+    test(
       '真实 start 不报「detour to an empty direct outbound」',
       // check config 只做结构校验；DNS server 的 detour 在拨号器启动时才
       // 解析，指向空 direct 出站的错误只有真正 start 才会暴露。

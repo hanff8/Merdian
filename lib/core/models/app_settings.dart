@@ -86,6 +86,7 @@ class AppSettings {
     List<DnsRule>? dnsRules,
     this.routeFinal = 'proxy',
     this.routeAutoDetectInterface = true,
+    this.overrideProfileDnsRoute = false,
     List<RouteRule>? routeRules,
     this.substoreEnabled = false,
     this.substorePort = 3001,
@@ -126,6 +127,13 @@ class AppSettings {
   // 路由设置
   final String routeFinal; // 默认 'proxy'
   final bool routeAutoDetectInterface; // 默认 true
+
+  /// 是否用「路由与 DNS」页的设置整体替换导入配置自带的 DNS 与路由规则。
+  ///
+  /// 只影响原生 sing-box JSON 与自定义订阅模板：关闭（默认）时保留原配置
+  /// 的 dns/route，再追加用户规则；打开时原配置的 DNS 服务器、DNS 规则、
+  /// 路由规则一律丢弃，运行时配置完全由本页设置生成。
+  final bool overrideProfileDnsRoute; // 默认 false
   final List<RouteRule> routeRules; // 默认内置规则
 
   // Sub-Store 内嵌托管设置
@@ -193,6 +201,7 @@ class AppSettings {
     List<DnsRule>? dnsRules,
     String? routeFinal,
     bool? routeAutoDetectInterface,
+    bool? overrideProfileDnsRoute,
     List<RouteRule>? routeRules,
     bool? substoreEnabled,
     int? substorePort,
@@ -229,6 +238,8 @@ class AppSettings {
       routeFinal: routeFinal ?? this.routeFinal,
       routeAutoDetectInterface:
           routeAutoDetectInterface ?? this.routeAutoDetectInterface,
+      overrideProfileDnsRoute:
+          overrideProfileDnsRoute ?? this.overrideProfileDnsRoute,
       routeRules: routeRules ?? this.routeRules,
       substoreEnabled: substoreEnabled ?? this.substoreEnabled,
       substorePort: substorePort ?? this.substorePort,
@@ -267,6 +278,7 @@ class AppSettings {
       'dnsRules': dnsRules.map((r) => r.toJson()).toList(),
       'routeFinal': routeFinal,
       'routeAutoDetectInterface': routeAutoDetectInterface,
+      'overrideProfileDnsRoute': overrideProfileDnsRoute,
       'routeRules': routeRules.map((r) => r.toJson()).toList(),
       'substoreEnabled': substoreEnabled,
       'substorePort': substorePort,
@@ -310,6 +322,8 @@ class AppSettings {
       routeFinal: (json['routeFinal'] as String?) ?? 'proxy',
       routeAutoDetectInterface:
           (json['routeAutoDetectInterface'] as bool?) ?? true,
+      overrideProfileDnsRoute:
+          (json['overrideProfileDnsRoute'] as bool?) ?? false,
       routeRules: _parseRouteRules(json['routeRules']),
       substoreEnabled: (json['substoreEnabled'] as bool?) ?? false,
       substorePort: (json['substorePort'] as num?)?.toInt() ?? 3001,

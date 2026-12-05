@@ -246,6 +246,21 @@ class _RoutingScreenState extends State<RoutingScreen>
       padding: const EdgeInsets.all(22),
       children: [
         _SectionCard(
+          title: '原配置的 DNS 与路由',
+          children: [
+            _ToggleRow(
+              title: '覆盖原配置的 DNS 与路由',
+              subtitle:
+                  '开启后运行时配置的 DNS 与路由规则完全由本页设置生成，忽略导入配置文件中的对应部分；'
+                  '关闭时在本页规则之外保留原配置自带的规则',
+              value: s.overrideProfileDnsRoute,
+              onChanged: (v) =>
+                  _persist(s.copyWith(overrideProfileDnsRoute: v)),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _SectionCard(
           title: 'DNS 解析总控',
           children: [
             _ToggleRow(

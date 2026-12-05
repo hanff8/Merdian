@@ -6,6 +6,7 @@ import 'package:merdian/core/config/builtin_template.dart';
 import 'package:merdian/core/config/config_policy.dart';
 import 'package:merdian/core/config/config_synthesizer.dart';
 import 'package:merdian/core/config/dns_route_builder.dart';
+import 'package:merdian/core/config/outbound_graph.dart';
 import 'package:merdian/core/config/subscribe_template.dart';
 import 'package:merdian/core/models/app_settings.dart';
 import 'package:merdian/core/models/profile_entry.dart';
@@ -353,6 +354,475 @@ void main() {
                 true),
         isTrue,
       );
+    });
+  });
+
+  group('覆盖原配置的 DNS 与路由', () {
+    // 一份典型的导入配置：出站 tag 与 App 的约定名不同，并且自带一套
+    // DNS 服务器 / DNS 规则 / 路由规则。
+    Map<String, dynamic> imported({
+      List<Map<String, dynamic>> outbounds = const [
+        {'type': 'direct', 'tag': 'direct'},
+        {
+          'type': 'vless',
+          'tag': 'hk-01',
+          'server': 'hk.example.net',
+          'server_port': 443,
+          'uuid': '11111111-1111-1111-1111-111111111111',
+        },
+        {
+          'type': 'selector',
+          'tag': '我的策略',
+          'outbounds': ['hk-01', 'direct'],
+        },
+      ],
+    }) => {
+        'outbounds': outbounds,
+        'dns': {
+          'servers': [
+            {'type': 'udp', 'tag': 'orig-dns', 'server': '9.9.9.9'},
+          ],
+          'rules': [
+            {'domain_suffix': ['orig.example'], 'server': 'orig-dns'},
+          ],
+          'final': 'orig-dns',
+        },
+        'route': {
+          'rules': [
+            {'domain_suffix': ['orig.example'], 'outbound': '我的策略'},
+          ],
+          'final': '我的策略',
+        },
+      };
+
+    const settings = AppSettings(
+      overrideProfileDnsRoute: true,
+      routeRules: [
+        RouteRule(
+          id: 'custom-proxy',
+          name: '自定义代理',
+          domainSuffixes: ['custom.example'],
+          action: RouteRuleAction.proxy,
+        ),
+      ],
+      dnsRules: [
+        DnsRule(
+          id: 'custom-dns',
+          name: '自定义解析',
+          domainSuffixes: ['custom.example'],
+          server: 'dns-remote',
+        ),
+      ],
+    );
+
+    Set<String> serverTags(Map<String, dynamic> cfg) => {
+          for (final server in (cfg['dns'] as Map)['servers'] as List)
+            server['tag'] as String,
+        };
+
+    test('开关关闭时保留原生 JSON 自带的 dns/route 规则（现有行为）', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: const AppSettings(),
+        ),
+      );
+
+      final dns = cfg['dns'] as Map;
+      expect(serverTags(cfg), contains('orig-dns'));
+      expect(
+        _dnsRules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('orig.example') == true),
+        isTrue,
+      );
+      // 混合模式仍然追加用户规则，但只追加目标服务器在原配置里存在的规则：
+      // 这份原配置没有 dns-direct / dns-remote / dns-local，所以一条都不追加，
+      // 也不会留下悬空引用。
+      final originalServers = {
+        for (final s in dns['servers'] as List) s['tag'] as String,
+      };
+      for (final rule in _dnsRules(cfg)) {
+        expect(originalServers, contains(rule['server']));
+      }
+      expect(_dnsRules(cfg).length, 1);
+      // 最终出口只在原配置有同名服务器时才改写。
+      expect(dns['final'], 'orig-dns');
+
+      expect(
+        _rules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('orig.example') == true &&
+            r['outbound'] == '我的策略'),
+        isTrue,
+      );
+      // 追加的用户规则落在原配置自带规则之后；原配置的 sniff / hijack-dns
+      // 不会被补上。
+      expect(_rules(cfg).first['outbound'], '我的策略');
+      expect(_rules(cfg).any((r) => r['action'] == 'sniff'), isFalse);
+      expect(_rules(cfg).any((r) => r['outbound'] == 'direct'), isTrue,
+          reason: '混合模式仍然追加目标出站存在的用户规则');
+      expect((cfg['route'] as Map)['final'], '我的策略');
+    });
+
+    test('开关关闭时带同名服务器的原配置仍会追加用户规则', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile({
+            'outbounds': [
+              {'type': 'direct', 'tag': 'direct'},
+              {
+                'type': 'selector',
+                'tag': 'proxy',
+                'outbounds': ['direct'],
+              },
+            ],
+            'dns': {
+              'servers': [
+                {'type': 'udp', 'tag': 'dns-direct', 'server': '223.5.5.5'},
+              ],
+              'rules': [
+                {'domain_suffix': ['orig.example'], 'server': 'dns-direct'},
+              ],
+              'final': 'dns-direct',
+            },
+            'route': {'rules': [], 'final': 'proxy'},
+          }),
+          settings: const AppSettings(),
+        ),
+      );
+
+      final dnsRules = _dnsRules(cfg);
+      expect(
+        dnsRules.any((r) =>
+            (r['domain_suffix'] as List?)?.contains('orig.example') == true),
+        isTrue,
+      );
+      expect(dnsRules.any((r) => r['server'] == 'dns-direct'), isTrue);
+      // 混合模式只追加用户规则，不补 Clash 模式前缀。
+      expect(dnsRules.any((r) => r['clash_mode'] != null), isFalse);
+      expect(dnsRules.length, 2);
+      expect((cfg['dns'] as Map)['final'], 'dns-direct');
+      // 路由同理：只追加用户规则，不补 sniff / ip_is_private / Clash 模式前缀。
+      final routeRules = _rules(cfg);
+      expect(
+        routeRules.any((r) =>
+            (r['domain_suffix'] as List?)?.contains('.cn') == true &&
+            r['outbound'] == 'direct'),
+        isTrue,
+      );
+      expect(routeRules.any((r) => r['ip_is_private'] == true), isFalse);
+      expect(routeRules.any((r) => r['action'] == 'sniff'), isFalse);
+      // 原配置有 proxy 出站，最终出口保持不变。
+      expect((cfg['route'] as Map)['final'], 'proxy');
+    });
+
+    test('开关打开时原生 JSON 自带的 DNS 服务器与规则被整体替换', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: settings,
+        ),
+      );
+
+      final dns = cfg['dns'] as Map;
+      expect(serverTags(cfg), ['dns-direct', 'dns-remote', 'dns-local']);
+      expect(
+        _dnsRules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('orig.example') == true),
+        isFalse,
+        reason: '原配置自带的 DNS 规则不能保留',
+      );
+      expect(_dnsRules(cfg).first, {'clash_mode': 'direct', 'server': 'dns-direct'});
+      expect(
+        _dnsRules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('custom.example') == true &&
+            r['server'] == 'dns-remote'),
+        isTrue,
+      );
+      expect(dns['final'], 'dns-remote');
+      expect(dns['independent_cache'], isTrue);
+      // dns-remote 经由原配置里的代理选择器，而不是不存在的 proxy。
+      final remote = ((dns['servers'] as List)
+              .cast<Map<String, dynamic>>())
+          .firstWhere((s) => s['tag'] == 'dns-remote');
+      expect(remote['detour'], '我的策略');
+      // domain_resolver 只在服务器地址是域名时才写入（见 buildDnsServer）；
+      // 远程 DNS 是 DoH 时用 dns-direct 解析其域名。
+      final localDns = (cfg['dns'] as Map)['servers'] as List;
+      expect(
+        (localDns.first as Map<String, dynamic>).containsKey('detour'),
+        isFalse,
+        reason: 'dns-direct 不能带指向空 direct 出站的 detour',
+      );
+
+      // 规则与最终出口都只指向本块生成的服务器。
+      for (final rule in _dnsRules(cfg)) {
+        final server = rule['server'];
+        if (server != null) expect(serverTags(cfg), contains(server));
+      }
+      expect(findOutboundGraphIssues(cfg), isEmpty);
+    });
+
+    test('开关打开时原生 JSON 自带的 route rules 被整体替换并映射代理出站', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: settings,
+        ),
+      );
+
+      final route = cfg['route'] as Map;
+      final tags = {for (final o in cfg['outbounds'] as List) o['tag']}
+          .toSet();
+      expect(
+        _rules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('orig.example') == true),
+        isFalse,
+        reason: '原配置自带的路由规则不能保留',
+      );
+      expect(_rules(cfg).first, {'action': 'sniff'});
+      expect(_rules(cfg)[1], {'protocol': 'dns', 'action': 'hijack-dns'});
+      expect(
+        _rules(cfg).any((r) => r['ip_is_private'] == true && r['outbound'] == 'direct'),
+        isTrue,
+        reason: '原配置里的 ip_is_private 规则没有 sniff/hijack，覆盖后结构完整',
+      );
+      expect(
+        _rules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('custom.example') == true &&
+            r['outbound'] == '我的策略'),
+        isTrue,
+        reason: '用户规则的 proxy 要映射到原配置的代理出站',
+      );
+      expect(
+        _rules(cfg).any((r) => r['clash_mode'] == 'global'),
+        isTrue,
+        reason: '有代理出站时才生成全局模式规则',
+      );
+      for (final rule in _rules(cfg)) {
+        final target = rule['outbound'];
+        if (target != null) expect(tags, contains(target));
+      }
+      expect(route['final'], '我的策略');
+      expect(route['default_domain_resolver'], 'dns-direct');
+      expect(findOutboundGraphIssues(cfg), isEmpty);
+    });
+
+    test('出站 tag 不叫 proxy 时映射正确：选择器优先，其次真实节点', () {
+      // 第一个 selector 不在首位，也排在真实节点之后。
+      final bySelector = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: settings,
+        ),
+      );
+      expect(
+        ((bySelector['dns'] as Map)['servers'] as List)
+            .cast<Map<String, dynamic>>()
+            .firstWhere((s) => s['tag'] == 'dns-remote')['detour'],
+        '我的策略',
+      );
+
+      // 只有 tag 为 proxy / connect 时优先于其它选择器。
+      final named = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported(outbounds: [
+            {'type': 'direct', 'tag': 'direct'},
+            {
+              'type': 'selector',
+              'tag': '另一个策略',
+              'outbounds': ['direct'],
+            },
+            {
+              'type': 'selector',
+              'tag': 'connect',
+              'outbounds': ['direct'],
+            },
+          ])),
+          settings: settings,
+        ),
+      );
+      expect(
+        ((named['dns'] as Map)['servers'] as List)
+            .cast<Map<String, dynamic>>()
+            .firstWhere((s) => s['tag'] == 'dns-remote')['detour'],
+        'connect',
+      );
+
+      // 没有分组时退到第一个会转发流量的出站。
+      final bareNode = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported(outbounds: [
+            {'type': 'block', 'tag': 'block'},
+            {'type': 'direct', 'tag': '直连'},
+            {
+              'type': 'vless',
+              'tag': '我的节点',
+              'server': 'hk.example.net',
+              'server_port': 443,
+              'uuid': '11111111-1111-1111-1111-111111111111',
+            },
+          ])),
+          settings: settings,
+        ),
+      );
+      final servers = ((bareNode['dns'] as Map)['servers'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(servers.last['tag'], 'dns-local', reason: '顺序：direct、remote、local');
+      expect(
+          servers.firstWhere((s) => s['tag'] == 'dns-remote')['detour'],
+        '我的节点',
+      );
+      // 没有 tag 为 direct 的出站：直连规则与最终出口落到真实的 direct 出站。
+      final route = bareNode['route'] as Map;
+      final rules = ((route['rules'] as List).cast<Map<String, dynamic>>());
+      expect(
+        rules.firstWhere((r) => r['ip_is_private'] == true)['outbound'],
+        '直连',
+      );
+      expect(
+        rules.firstWhere((r) => r['clash_mode'] == 'direct')['outbound'],
+        '直连',
+      );
+      expect(route['final'], '我的节点');
+      expect(findOutboundGraphIssues(bareNode), isEmpty);
+    });
+
+    test('只有直连类出站时不生成 dns-remote，最终出口退回直连', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported(outbounds: [
+            {'type': 'direct', 'tag': 'direct'},
+          ])),
+          settings: settings,
+        ),
+      );
+
+      final dns = cfg['dns'] as Map;
+      expect(serverTags(cfg), ['dns-direct', 'dns-local']);
+      expect(dns['final'], 'dns-direct');
+      expect(
+        _dnsRules(cfg).any((r) => r['server'] == 'dns-remote'),
+        isFalse,
+        reason: '指向 dns-remote 的规则必须丢弃，否则是悬空引用',
+      );
+      final route = cfg['route'] as Map;
+      expect(_rules(cfg).any((r) => r['outbound'] == 'proxy'), isFalse);
+      expect(_rules(cfg).any((r) => r['clash_mode'] == 'global'), isFalse);
+      expect(route['final'], 'direct');
+      expect(findOutboundGraphIssues(cfg), isEmpty);
+    });
+
+    test('DNS 关闭时删除整个 dns 块与 default_domain_resolver', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: const AppSettings(
+            overrideProfileDnsRoute: true,
+            dnsEnabled: false,
+          ),
+        ),
+      );
+
+      expect(cfg.containsKey('dns'), isFalse);
+      expect((cfg['route'] as Map).containsKey('default_domain_resolver'),
+          isFalse);
+      expect((cfg['route'] as Map)['final'], '我的策略');
+    });
+
+    test('出站上指向被丢弃 DNS 服务器的 domain_resolver 一并清理', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile({
+            'outbounds': [
+              {
+                'type': 'vless',
+                'tag': '我的节点',
+                'server': 'hk.example.net',
+                'server_port': 443,
+                'uuid': '11111111-1111-1111-1111-111111111111',
+                'domain_resolver': 'orig-dns',
+              },
+            ],
+            'dns': {
+              'servers': [
+                {'type': 'udp', 'tag': 'orig-dns', 'server': '9.9.9.9'},
+              ],
+              'rules': [],
+              'final': 'orig-dns',
+            },
+            'route': {'rules': [], 'final': '我的节点'},
+          }),
+          settings: settings,
+        ),
+      );
+
+      final node = (cfg['outbounds'] as List).single as Map;
+      expect(node.containsKey('domain_resolver'), isFalse);
+      expect((cfg['route'] as Map)['default_domain_resolver'], 'dns-direct');
+    });
+
+    test('订阅模板同样受开关控制', () {
+      const template = SubscribeTemplate(
+        id: 't',
+        name: 't',
+        description: '',
+        configJson: '{"outbounds":[{"type":"selector","tag":"proxy","outbounds":["{all}"]},{"type":"direct","tag":"direct"}],"route":{"rules":[{"domain_suffix":["orig.example"],"outbound":"proxy"}],"final":"proxy"}}',
+      );
+      final cfg = _config(
+        ConfigSynthesizer.synthesizeTemplate(
+          template: template,
+          profile: _profile(),
+          settings: settings,
+        ).configJson,
+      );
+
+      expect(
+        _rules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('orig.example') == true),
+        isFalse,
+      );
+      expect(
+        _rules(cfg).any((r) =>
+            (r['domain_suffix'] as List?)?.contains('custom.example') == true &&
+            r['outbound'] == 'proxy'),
+        isTrue,
+      );
+      expect(serverTags(cfg), ['dns-direct', 'dns-remote', 'dns-local']);
+      expect(findOutboundGraphIssues(cfg), isEmpty);
+    });
+
+    test('检视运行配置与核心加载的是同一份配置', () {
+      // buildActiveConfigJson 与 start 都调用 ConfigSynthesizer.synthesize；
+      // 这里确认的是同一入口在开关打开后的输出确实是 GUI 生成的。
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: settings,
+        ),
+      );
+      final plain = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(imported()),
+          settings: const AppSettings(),
+        ),
+      );
+      expect(jsonEncode(cfg['dns']), isNot(jsonEncode(plain['dns'])));
+      expect(jsonEncode(cfg['route']), isNot(jsonEncode(plain['route'])));
+      // outbounds 不受影响。
+      expect(jsonEncode(cfg['outbounds']), jsonEncode(plain['outbounds']));
+    });
+
+    test('开关持久化且默认关闭', () {
+      expect(const AppSettings().overrideProfileDnsRoute, isFalse);
+      expect(AppSettings.fromJson({}).overrideProfileDnsRoute, isFalse);
+      final restored = AppSettings.fromJson(
+        Map<String, dynamic>.from(
+          jsonDecode(jsonEncode(settings.toJson())) as Map,
+        ),
+      );
+      expect(restored.overrideProfileDnsRoute, isTrue);
+      expect(settings.copyWith(overrideProfileDnsRoute: false).toJson(),
+          contains('overrideProfileDnsRoute'));
     });
   });
 

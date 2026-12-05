@@ -100,6 +100,195 @@ String effectiveDnsFinal(
 String effectiveRouteFinal(AppSettings settings) =>
     settings.routingMode == RoutingMode.direct ? 'direct' : settings.routeFinal;
 
+/// GUI 规则里「代理」动作使用的逻辑出站名。
+///
+/// 结构化路由规则固定输出 `outbound: proxy`。精简合成的选择器就叫这个
+/// 名字；导入配置的出站 tag 不受 App 控制，需要经
+/// [resolveProfileProxyOutbound] 映射到真实出站。
+const String logicalProxyTag = 'proxy';
+
+/// 不能作为代理目标的出站类型：不转发流量，给它当 detour 会让 DNS 直接失效。
+const Set<String> _nonProxyTypes = {'direct', 'block', 'dns'};
+
+/// 在导入配置的出站里找出 GUI 的「代理」应当落到哪个真实出站。
+///
+/// 优先级：tag 为 `proxy` → tag 为 `connect` → 第一个 selector / urltest
+/// → 第一个会转发流量的出站。全是直连类出站时返回 null，调用方按
+/// 「没有代理」处理。
+String? resolveProfileProxyOutbound(Iterable<Map> outbounds) {
+  final candidates = <Map<String, dynamic>>[
+    for (final outbound in outbounds)
+      if (outbound['tag'] is String &&
+          (outbound['tag'] as String).isNotEmpty &&
+          !_nonProxyTypes.contains(outbound['type']))
+        Map<String, dynamic>.from(outbound),
+  ];
+  for (final tag in const ['proxy', 'connect']) {
+    if (candidates.any((outbound) => outbound['tag'] == tag)) return tag;
+  }
+  for (final type in const ['selector', 'urltest']) {
+    for (final outbound in candidates) {
+      if (outbound['type'] == type) return outbound['tag'] as String;
+    }
+  }
+  return candidates.isEmpty ? null : candidates.first['tag'] as String;
+}
+
+/// GUI 规则里「直连」动作使用的逻辑出站名。
+const String logicalDirectTag = 'direct';
+
+/// 在导入配置的出站里找出 GUI 的「直连」应当落到哪个真实出站。
+///
+/// 优先 tag 为 `direct` 的出站，其次第一个 direct 类型的出站；没有则返回
+/// null，调用方丢弃指向直连的规则。
+String? resolveProfileDirectOutbound(Iterable<Map> outbounds) {
+  Map<String, dynamic>? firstDirect;
+  for (final outbound in outbounds) {
+    final tag = outbound['tag'];
+    if (tag is! String || tag.isEmpty || outbound['type'] != 'direct') continue;
+    if (tag == logicalDirectTag) return tag;
+    firstDirect ??= Map<String, dynamic>.from(outbound);
+  }
+  return firstDirect?['tag'] as String?;
+}
+
+/// 按设置生成完整的 `dns` 块（精简合成与「覆盖原配置」共用）。
+///
+/// [hasNodes] 决定是否生成经代理的 dns-remote；[proxyTag] 是 dns-remote 的
+/// detour 目标，null 表示没有可用的代理出站。
+///
+/// [requireExistingTags] 为 true 时，规则与最终出口只能指向本块生成的
+/// 服务器，指向其他服务器的规则丢弃、最终出口退回 dns-direct。导入配置
+/// 的服务器 tag 是任意的，原样保留会留下悬空引用；精简合成里服务器 tag
+/// 完全由 App 决定，不需要这层保护，传 false 以保持输出不变。
+Map<String, dynamic> buildGeneratedDnsBlock(
+  AppSettings settings, {
+  required bool hasNodes,
+  required String? proxyTag,
+  bool requireExistingTags = false,
+}) {
+  final servers = <Map<String, dynamic>>[
+    // 不写 detour 到 direct：空的 direct 出站会被内核拒绝，
+    // 不写 detour 时 DNS 默认就是直连出去，效果相同。
+    buildDnsServer(spec: settings.directDns, tag: 'dns-direct'),
+    if (hasNodes)
+      buildDnsServer(
+        spec: settings.remoteDns,
+        tag: 'dns-remote',
+        detour: proxyTag,
+        domainResolver: 'dns-direct',
+      ),
+    {'type': 'local', 'tag': 'dns-local'},
+  ];
+  final serverTags = <String>{
+    for (final server in servers) server['tag'] as String,
+  };
+
+  final rules = <Map<String, dynamic>>[];
+  for (final rule in <Map<String, dynamic>>[
+    ...dnsRulePrelude(settings, hasNodes: hasNodes),
+    ...userDnsRules(settings),
+  ]) {
+    if (!requireExistingTags || _dnsRuleTargetExists(rule, serverTags)) {
+      rules.add(rule);
+    }
+  }
+
+  var dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
+  if (requireExistingTags && !serverTags.contains(dnsFinal)) {
+    dnsFinal = 'dns-direct';
+  }
+
+  return {
+    'servers': servers,
+    'rules': rules,
+    'final': dnsFinal,
+    if (settings.dnsIndependentCache) 'independent_cache': true,
+  };
+}
+
+/// 按设置生成完整的 `route` 块（精简合成与「覆盖原配置」共用）。
+///
+/// 规则里的 `proxy` / `direct` 在 [proxyTag] / [directTag] 与逻辑名不同时
+/// 改写成真实 tag。[requireExistingTags] 为 true 时：没有对应的出站就丢弃
+/// 指向它的规则；最终出口必须是真实存在的出站（见 [_resolveGeneratedFinal]）。
+Map<String, dynamic> buildGeneratedRouteBlock(
+  AppSettings settings, {
+  required bool hasNodes,
+  required String? proxyTag,
+  String? directTag = logicalDirectTag,
+  Set<String> outboundTags = const <String>{},
+  bool requireExistingTags = false,
+}) {
+  final rules = <Map<String, dynamic>>[];
+  for (final rule in <Map<String, dynamic>>[
+    ...routeRulePrelude(settings, hasNodes: hasNodes),
+    ...userRouteRules(settings),
+  ]) {
+    final target = rule['outbound'];
+    // sniff / hijack-dns 等动作规则没有出站目标，原样保留。
+    if (target is! String) {
+      rules.add(rule);
+      continue;
+    }
+    String? mapped;
+    if (target == logicalProxyTag) {
+      mapped = proxyTag;
+    } else if (target == logicalDirectTag) {
+      mapped = directTag;
+    } else {
+      mapped = target;
+    }
+    if (mapped == null || mapped.isEmpty) {
+      // 没有对应的出站：保留一条指向不存在 tag 的规则会让内核拒绝整份
+      // 配置，只能丢弃。精简配置一定有 proxy / direct，不会走到这里。
+      if (!requireExistingTags) rules.add(rule);
+    } else if (mapped == target) {
+      rules.add(rule);
+    } else {
+      rules.add({...rule, 'outbound': mapped});
+    }
+  }
+
+  var routeFinal = effectiveRouteFinal(settings);
+  if (requireExistingTags) {
+    routeFinal = _resolveGeneratedFinal(
+      routeFinal,
+      proxyTag: proxyTag,
+      directTag: directTag,
+      outboundTags: outboundTags,
+    );
+  }
+
+  return {
+    'auto_detect_interface': settings.routeAutoDetectInterface,
+    // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
+    if (settings.dnsEnabled) 'default_domain_resolver': 'dns-direct',
+    'rules': rules,
+    'final': routeFinal,
+  };
+}
+
+/// DNS 规则是否指向已生成的服务器；`reject` 等动作规则没有目标，视为有效。
+bool _dnsRuleTargetExists(Map<String, dynamic> rule, Set<String> serverTags) {
+  final server = rule['server'];
+  return server is! String || server.isEmpty || serverTags.contains(server);
+}
+
+/// `proxy` / `direct` 映射到导入配置里的真实出站，没有则分别退到代理出站
+/// 或直连；设置里的其他 tag 必须在配置里真实存在，否则同样回退。
+String _resolveGeneratedFinal(
+  String wanted, {
+  required String? proxyTag,
+  required String? directTag,
+  required Set<String> outboundTags,
+}) {
+  if (wanted == logicalProxyTag) return proxyTag ?? directTag ?? wanted;
+  if (wanted == logicalDirectTag) return directTag ?? proxyTag ?? wanted;
+  if (outboundTags.contains(wanted)) return wanted;
+  return proxyTag ?? directTag ?? wanted;
+}
+
 /// App 托管的入站：Mixed 代理 + 可选 TUN。
 List<Map<String, dynamic>> buildAppInbounds(AppSettings settings) {
   return <Map<String, dynamic>>[
@@ -276,6 +465,9 @@ String _dohServerName(String host) {
 ///   * `experimental.clash_api` —— 始终跟随 App 设置；
 ///   * `dns` / `route` —— 对原生 JSON 与自定义模板追加用户规则并校准
 ///     最终出口/自动探测。生成类配置已由各自合成器应用过，不需要重复。
+///   * 「覆盖原配置」开关（[AppSettings.overrideProfileDnsRoute]）打开时，
+///     原生 JSON 与自定义模板的 `dns` 块和 `route.rules` / `route.final`
+///     不再保留，整体替换为按设置生成的结果（见 `_replaceProfileDnsRoute`）。
 Map<String, dynamic> applySettingsOverlay(
   Map<String, dynamic> input,
   AppSettings settings, {
@@ -308,6 +500,11 @@ Map<String, dynamic> applySettingsOverlay(
   experimental['clash_api'] = clashApi;
   root['experimental'] = experimental;
 
+  if (settings.overrideProfileDnsRoute && origin != ConfigOrigin.generated) {
+    _replaceProfileDnsRoute(root, settings);
+    return root;
+  }
+
   if (!settings.dnsEnabled) {
     root.remove('dns');
     // 原生 JSON / 模板可能残留 default_domain_resolver；DNS 关闭后它指向
@@ -324,6 +521,98 @@ Map<String, dynamic> applySettingsOverlay(
 
   _overlayRoute(root, settings);
   return root;
+}
+
+/// 「覆盖原配置」：DNS 与路由规则整体替换为按设置生成的结果。
+///
+/// 与混合模式的区别：原配置自带的 DNS 服务器、DNS 规则、路由规则和
+/// 最终出口一律丢弃，不参与合并。入站、Clash API、日志仍由上面的公共
+/// 覆盖逻辑重建。outbounds 保持不动，因此出站 tag 可能与精简配置不同，
+/// 代理目标统一经 [resolveProfileProxyOutbound] 映射。
+void _replaceProfileDnsRoute(Map<String, dynamic> root, AppSettings settings) {
+  final outbounds = _asMapList(root['outbounds']);
+  final proxyTag = resolveProfileProxyOutbound(outbounds);
+  final directTag = resolveProfileDirectOutbound(outbounds);
+  final outboundTags = <String>{
+    for (final outbound in outbounds)
+      if (outbound['tag'] is String) outbound['tag'] as String,
+  };
+
+  if (!settings.dnsEnabled) {
+    root.remove('dns');
+  } else {
+    final dns = buildGeneratedDnsBlock(
+      settings,
+      hasNodes: proxyTag != null,
+      proxyTag: proxyTag,
+      requireExistingTags: true,
+    );
+    root['dns'] = dns;
+    _dropStaleDomainResolvers(root, dns);
+  }
+
+  // route 里的其他字段（rule_set、geoip、default_interface 等）不属于
+  // 「规则」，原样保留，只替换规则与最终出口。
+  final route = root['route'] is Map
+      ? Map<String, dynamic>.from(root['route'] as Map)
+      : <String, dynamic>{};
+  route
+    ..remove('default_domain_resolver')
+    ..addAll(
+      buildGeneratedRouteBlock(
+        settings,
+        hasNodes: proxyTag != null,
+        proxyTag: proxyTag,
+        directTag: directTag,
+        outboundTags: outboundTags,
+        requireExistingTags: true,
+      ),
+    );
+  root['route'] = route;
+}
+
+/// 丢弃指向已不存在 DNS 服务器的 `domain_resolver`。
+///
+/// 原配置的 DNS 服务器被整体替换后，出站/入站上残留的
+/// `domain_resolver` 会留下悬空引用；内核在拨号器初始化时才解析它，
+/// 表现为启动失败而不是 check 报错。去掉字段后内核退回
+/// `route.default_domain_resolver`，解析路径仍然由本页设置决定。
+void _dropStaleDomainResolvers(
+  Map<String, dynamic> root,
+  Map<String, dynamic> dns,
+) {
+  final serverTags = <String>{
+    for (final server in _asMapList(dns['servers']))
+      if (server['tag'] is String) server['tag'] as String,
+  };
+  for (final key in const ['outbounds', 'inbounds', 'endpoints']) {
+    final items = root[key];
+    if (items is! List) continue;
+    root[key] = <Object>[
+      for (final item in items)
+        if (item is! Map)
+          item
+        else ...[
+          _withoutStaleDomainResolver(
+            Map<String, dynamic>.from(item),
+            serverTags,
+          ),
+        ],
+    ];
+  }
+}
+
+Map<String, dynamic> _withoutStaleDomainResolver(
+  Map<String, dynamic> item,
+  Set<String> serverTags,
+) {
+  final resolver = item['domain_resolver'];
+  if (resolver == null) return item;
+  final server = resolver is Map ? resolver['server'] : resolver;
+  if (server is! String || server.isEmpty || serverTags.contains(server)) {
+    return item;
+  }
+  return Map<String, dynamic>.from(item)..remove('domain_resolver');
 }
 
 void _overlayDns(Map<String, dynamic> root, AppSettings settings) {

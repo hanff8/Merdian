@@ -220,6 +220,16 @@ native/                                各平台生成的核心动态库与 macO
 
 因此原生 JSON 也会跟随 `AppSettings`，不要再假设它会完全绕过设置。
 
+**「覆盖原配置」开关**（`AppSettings.overrideProfileDnsRoute`，默认关闭，入口在「路由与 DNS · DNS 设置」页签顶部）改变上面第 4 条的行为：
+
+- 关闭（默认）：即上面的混合模式。
+- 打开（且 `origin != ConfigOrigin.generated`）：`dns` 块与 `route.rules` / `route.final` 整体替换为按设置生成的结果，原配置自带的 DNS 服务器、DNS 规则、路由规则一律丢弃；`route` 的其他字段（`rule_set`、`default_interface` 等）保留。inbounds / clash_api / log 仍走公共覆盖逻辑，outbounds 不动。
+- 导入配置的出站 tag 不受 App 控制，逻辑出站 `proxy` / `direct` 经 `resolveProfileProxyOutbound` / `resolveProfileDirectOutbound` 映射到真实出站（优先 `proxy` → `connect` → 第一个 selector/urltest → 第一个非直连类出站）。找不到代理出站就不生成 `dns-remote`，`dns.final` 退回 `dns-direct`，指向 `proxy` 的规则丢弃。
+- 原 DNS 服务器被整体替换后，出站/入站/端点上残留的 `domain_resolver` 会悬空，必须由 `_dropStaleDomainResolvers` 清掉（见 4.2 与第 8 节）。
+- 精简合成 `ConfigSynthesizer.buildConfigMap` 与它共用 `buildGeneratedDnsBlock` / `buildGeneratedRouteBlock`（`config_policy.dart`）；改动这两个函数等于同时改动精简合成的输出。
+
+`check config` **不校验悬空引用**：指向不存在的 server/outbound 的 DNS 规则、路由规则、`dns.final`、`route.final`、`domain_resolver`，只有真正 `start` 才报错。验证这类改动必须跑真实 start（`test/builtin_template_test.dart` 的「真实内核校验」组），check 通过不代表没有悬空引用。
+
 ### 4.2 配置必须能被真实内核接受
 
 - 所有 outbound 在进入配置前经过 `ProxyNode.sanitizeOutbound`，剥离 Clash-Meta 专有字段（如 `certificate_sha256`）。新增订阅解析逻辑时不要绕过它。
@@ -333,6 +343,7 @@ flutter test test/core_domain_test.dart test/builtin_template_test.dart test/rou
 | FFI 引擎找不到 `.dylib/.so/.dll` | 先 `bash scripts/build_core.sh host`；核心启动会 `chdir`，库路径只解析一次 |
 | 内部配置看起来合法，sing-box 却拒绝 | 用真实内核校验；常见是 Clash 专有字段、非法 DNS 字段或不存在的 tag 引用 |
 | `check config` 通过但启动报 `detour to an empty direct outbound makes no sense` | DNS server 的 `detour` 指向了没有任何拨号选项的 `direct` 出站；detour 在拨号器启动时才解析，`check` 抓不到。不要给 DNS 写 `detour: 'direct'`，模板自动 DNS 用 `config_policy.resolveDnsDetour` 判断（`test/builtin_template_test.dart` 有真实 start 用例） |
+| `check config` 通过但启动报 `server not found` / `outbound not found` / `domain resolver not found` | `check` 完全不校验引用，悬空的 DNS 规则、路由规则、`dns.final`、`route.final`、`domain_resolver` 都只在 start 时报错。规则目标必须是配置里真实存在的 tag；验证改动要跑真实 start，不能只看 check |
 | 策略组里多出 `GLOBAL` | Clash API 自动注入的全局组；`displayGroups` 已过滤，不要在 UI 里重复展示 |
 | Sub-Store 页空白 | 非 Windows 不支持内嵌 WebView；Windows 上检查 Node、`tool/substore/substore.js` 与端口占用 |
 | Golden 中文变方块 | 测试字体限制，不是应用问题；基准图由 `ui_snapshot_test` 注册系统字体生成 |
