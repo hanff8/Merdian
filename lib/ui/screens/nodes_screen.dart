@@ -14,6 +14,10 @@ enum _NodeSortMode {
   final String label;
 }
 
+/// 「策略组」页：FlClash 风格的组卡片列表。
+///
+/// 每个 selector / urltest 是一张可展开卡片，展开后以成员小块列出组内
+/// 节点与延迟。页面只做展示与交互编排，组与延迟都来自 [AppController]。
 class NodesScreen extends StatefulWidget {
   const NodesScreen({super.key, required this.controller});
 
@@ -24,10 +28,48 @@ class NodesScreen extends StatefulWidget {
 }
 
 class _NodesScreenState extends State<NodesScreen> {
-  String _selectedGroupName = 'proxy';
   String _searchQuery = '';
   _NodeSortMode _sortMode = _NodeSortMode.original;
   bool _sortHovered = false;
+
+  /// 展开的组名。默认只展开 `proxy`（没有则展开第一组）。
+  final Set<String> _expandedGroups = <String>{};
+  bool _expansionInitialized = false;
+
+  /// 组列表是懒加载的（controller 未初始化时为空），所以默认展开要在
+  /// 第一次拿到非空组列表时补上，而不是在 initState 里硬编码。
+  void _ensureDefaultExpansion(List<ProxyGroup> groups) {
+    if (_expansionInitialized || groups.isEmpty) return;
+    _expansionInitialized = true;
+    final hasProxy = groups.any((g) => g.name == 'proxy');
+    _expandedGroups.add(hasProxy ? 'proxy' : groups.first.name);
+  }
+
+  bool _matchesQuery(ProxyNode? node, String tag, String query) {
+    if (query.isEmpty) return true;
+    if (tag.toLowerCase().contains(query)) return true;
+    if (node == null) return false;
+    return node.displayProtocol.toLowerCase().contains(query) ||
+        node.server.toLowerCase().contains(query);
+  }
+
+  void _sortMembers(List<String> tags, AppController ctrl) {
+    if (_sortMode == _NodeSortMode.latency) {
+      tags.sort((a, b) {
+        final da = ctrl.latencyForTag(a) ?? 999999;
+        final db = ctrl.latencyForTag(b) ?? 999999;
+        return da.compareTo(db);
+      });
+    } else if (_sortMode == _NodeSortMode.alphabetical) {
+      tags.sort((a, b) => a.compareTo(b));
+    }
+  }
+
+  void _toggleGroup(String name) {
+    setState(() {
+      if (!_expandedGroups.remove(name)) _expandedGroups.add(name);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -43,29 +85,20 @@ class _NodesScreenState extends State<NodesScreen> {
       );
     }
 
-    final activeGroup = groups.firstWhere(
-      (g) => g.name == _selectedGroupName,
-      orElse: () => groups.first,
-    );
+    _ensureDefaultExpansion(groups);
 
     final query = _searchQuery.trim().toLowerCase();
-    var filteredTags = activeGroup.all.where((tag) {
-      if (query.isEmpty) return true;
-      if (tag.toLowerCase().contains(query)) return true;
-      final meta = ctrl.findNodeByTag(tag);
-      if (meta == null) return false;
-      return meta.displayProtocol.toLowerCase().contains(query) ||
-          meta.server.toLowerCase().contains(query);
-    }).toList();
+    final groupNames = groups.map((g) => g.name).toSet();
 
-    if (_sortMode == _NodeSortMode.latency) {
-      filteredTags.sort((a, b) {
-        final da = ctrl.latencyForTag(a) ?? 999999;
-        final db = ctrl.latencyForTag(b) ?? 999999;
-        return da.compareTo(db);
-      });
-    } else if (_sortMode == _NodeSortMode.alphabetical) {
-      filteredTags.sort((a, b) => a.compareTo(b));
+    // 搜索时只保留有命中的组，并让它们全部展开；排序只作用于展开区成员。
+    final visibleGroups = <({ProxyGroup group, List<String> members})>[];
+    for (final group in groups) {
+      final members = group.all
+          .where((tag) => _matchesQuery(ctrl.findNodeByTag(tag), tag, query))
+          .toList();
+      if (query.isNotEmpty && members.isEmpty) continue;
+      _sortMembers(members, ctrl);
+      visibleGroups.add((group: group, members: members));
     }
 
     return Padding(
@@ -75,325 +108,345 @@ class _NodesScreenState extends State<NodesScreen> {
         children: [
           MerdianPageHeader(
             title: '策略组',
-            subtitle: '按策略组切换出站节点，点击节点延迟可单独测速',
+            subtitle: '按组展开查看节点与延迟，点击成员即可切换出站',
             badge: MerdianPill(
-              text: '${activeGroup.name} · ${filteredTags.length}/${activeGroup.all.length}',
+              text: query.isEmpty
+                  ? '${groups.length} 个策略组'
+                  : '${visibleGroups.length}/${groups.length} 组命中',
             ),
-            actions: [
-              FilledButton.tonalIcon(
-                onPressed: ctrl.isBatchTesting
-                    ? null
-                    : () => ctrl.testAllNodesDelay(
-                          activeGroup.all.where((t) => t != 'auto').toList(),
-                        ),
-                icon: ctrl.isBatchTesting
-                    ? const SizedBox(
-                        width: 13,
-                        height: 13,
-                        child: CircularProgressIndicator(strokeWidth: 1.8),
-                      )
-                    : const Icon(Icons.network_check_rounded, size: 15),
-                label: Text(
-                  ctrl.isBatchTesting ? '正在并发测速...' : '测速本组节点',
-                  style: const TextStyle(fontSize: 13),
-                ),
-                style: FilledButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  minimumSize: const Size(0, 32),
-                  padding: const EdgeInsets.symmetric(horizontal: 13),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(9),
-                  ),
-                ),
-              ),
-            ],
           ),
           const SizedBox(height: 14),
-          // Group tabs
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              for (final group in groups)
-                _GroupTabPill(
-                  name: group.name,
-                  type: group.type,
-                  count: group.all.length,
-                  selected: group.name == activeGroup.name,
-                  onTap: () => setState(() => _selectedGroupName = group.name),
-                ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // Filter & sort toolbar
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              SizedBox(
-                width: 300,
-                child: TextField(
-                  onChanged: (v) => setState(() => _searchQuery = v),
-                  style: TextStyle(fontSize: 13, color: mc.inkPrimary),
-                  decoration: InputDecoration(
-                    hintText: '搜索节点名称、协议或域名...',
-                    hintStyle: TextStyle(fontSize: 13, color: mc.inkMuted),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 10,
-                    ),
-                    prefixIcon: Icon(
-                      Icons.search_rounded,
-                      size: 16,
-                      color: mc.inkMuted,
-                    ),
-                    prefixIconConstraints: const BoxConstraints(
-                      minWidth: 36,
-                      minHeight: 36,
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(9),
-                      borderSide: BorderSide(color: mc.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(9),
-                      borderSide: BorderSide(color: mc.accent, width: 1.4),
-                    ),
-                  ),
-                ),
-              ),
-              MouseRegion(
-                cursor: SystemMouseCursors.click,
-                onEnter: (_) => setState(() => _sortHovered = true),
-                onExit: (_) => setState(() => _sortHovered = false),
-                child: PopupMenuButton<_NodeSortMode>(
-                  initialValue: _sortMode,
-                  onSelected: (mode) => setState(() => _sortMode = mode),
-                  itemBuilder: (context) => _NodeSortMode.values
-                      .map(
-                        (m) => PopupMenuItem(
-                          value: m,
-                          child: Text(
-                            m.label,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: m == _sortMode
-                                  ? mc.accent
-                                  : mc.inkPrimary,
-                            ),
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 140),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: _sortHovered ? mc.surfaceHover : mc.surface,
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: _sortHovered ? mc.borderStrong : mc.border,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.sort_rounded,
-                          size: 15,
-                          color: _sortHovered ? mc.accent : mc.inkSecondary,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _sortMode.label,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: mc.inkPrimary,
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Icon(
-                          Icons.expand_more_rounded,
-                          size: 15,
-                          color: mc.inkMuted,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
+          _buildToolbar(mc),
           const SizedBox(height: 12),
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final cols = constraints.maxWidth >= 1020
-                    ? 3
-                    : (constraints.maxWidth >= 600 ? 2 : 1);
-
-                if (filteredTags.isEmpty) {
-                  return const MerdianEmptyState(
+            child: visibleGroups.isEmpty
+                ? const MerdianEmptyState(
                     icon: Icons.search_off_rounded,
                     title: '没有匹配的节点',
-                    subtitle: '尝试清空搜索关键词或切换到其他策略组',
-                  );
-                }
+                    subtitle: '尝试清空搜索关键词，节点名称、协议与域名都会参与匹配',
+                  )
+                : LayoutBuilder(
+                    builder: (context, constraints) {
+                      // 卡片按窗口宽度分 3 / 2 / 1 列，宽度平均分配。
+                      final cols = constraints.maxWidth >= 1200
+                          ? 3
+                          : (constraints.maxWidth >= 760 ? 2 : 1);
+                      const gap = 12.0;
+                      final cardWidth = cols == 1
+                          ? constraints.maxWidth
+                          : (constraints.maxWidth - gap * (cols - 1)) / cols;
 
-                return GridView.builder(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: cols,
-                    mainAxisExtent: 92,
-                    crossAxisSpacing: 12,
-                    mainAxisSpacing: 12,
+                      return SingleChildScrollView(
+                        child: Wrap(
+                          spacing: gap,
+                          runSpacing: gap,
+                          crossAxisAlignment: WrapCrossAlignment.start,
+                          children: [
+                            for (final entry in visibleGroups)
+                              SizedBox(
+                                width: cardWidth,
+                                child: _GroupCard(
+                                  key: ValueKey(
+                                    'group-card-${entry.group.name}',
+                                  ),
+                                  controller: ctrl,
+                                  group: entry.group,
+                                  members: entry.members,
+                                  groupNames: groupNames,
+                                  expanded:
+                                      query.isNotEmpty ||
+                                      _expandedGroups.contains(
+                                        entry.group.name,
+                                      ),
+                                  onToggle: () =>
+                                      _toggleGroup(entry.group.name),
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
                   ),
-                  itemCount: filteredTags.length,
-                  itemBuilder: (context, index) {
-                    final tag = filteredTags[index];
-                    final node = ctrl.findNodeByTag(tag);
-                    final isSelected = activeGroup.now == tag;
-                    final delay = ctrl.latencyForTag(tag);
-                    final testing = ctrl.isTestingTag(tag);
-
-                    return _NodeMatrixCard(
-                      tag: tag,
-                      node: node,
-                      selected: isSelected,
-                      selectable: activeGroup.isSelectable,
-                      delayMs: delay,
-                      testing: testing,
-                      onSelect: activeGroup.isSelectable
-                          ? () => ctrl.selectOutbound(
-                                groupName: activeGroup.name,
-                                outboundTag: tag,
-                              )
-                          : null,
-                      onTestDelay: () => ctrl.testNodeDelay(tag),
-                    );
-                  },
-                );
-              },
-            ),
           ),
         ],
       ),
     );
   }
+
+  Widget _buildToolbar(MerdianColors mc) {
+    return Wrap(
+      spacing: 10,
+      runSpacing: 10,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        SizedBox(
+          width: 300,
+          child: TextField(
+            onChanged: (v) => setState(() => _searchQuery = v),
+            style: TextStyle(fontSize: 13, color: mc.inkPrimary),
+            decoration: InputDecoration(
+              hintText: '搜索节点名称、协议或域名...',
+              hintStyle: TextStyle(fontSize: 13, color: mc.inkMuted),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              prefixIcon: Icon(
+                Icons.search_rounded,
+                size: 16,
+                color: mc.inkMuted,
+              ),
+              prefixIconConstraints: const BoxConstraints(
+                minWidth: 36,
+                minHeight: 36,
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(9),
+                borderSide: BorderSide(color: mc.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(9),
+                borderSide: BorderSide(color: mc.accent, width: 1.4),
+              ),
+            ),
+          ),
+        ),
+        MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _sortHovered = true),
+          onExit: (_) => setState(() => _sortHovered = false),
+          child: PopupMenuButton<_NodeSortMode>(
+            initialValue: _sortMode,
+            onSelected: (mode) => setState(() => _sortMode = mode),
+            itemBuilder: (context) => _NodeSortMode.values
+                .map(
+                  (m) => PopupMenuItem(
+                    value: m,
+                    child: Text(
+                      m.label,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: m == _sortMode ? mc.accent : mc.inkPrimary,
+                      ),
+                    ),
+                  ),
+                )
+                .toList(),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+              decoration: BoxDecoration(
+                color: _sortHovered ? mc.surfaceHover : mc.surface,
+                borderRadius: BorderRadius.circular(9),
+                border: Border.all(
+                  color: _sortHovered ? mc.borderStrong : mc.border,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.sort_rounded,
+                    size: 15,
+                    color: _sortHovered ? mc.accent : mc.inkSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _sortMode.label,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: mc.inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Icon(Icons.expand_more_rounded, size: 15, color: mc.inkMuted),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _GroupTabPill extends StatefulWidget {
-  const _GroupTabPill({
-    required this.name,
-    required this.type,
-    required this.count,
-    required this.selected,
-    required this.onTap,
+/// 单个策略组卡片：头部可展开/收起，展开区列出成员小块。
+class _GroupCard extends StatefulWidget {
+  const _GroupCard({
+    super.key,
+    required this.controller,
+    required this.group,
+    required this.members,
+    required this.groupNames,
+    required this.expanded,
+    required this.onToggle,
   });
 
-  final String name;
-  final String type;
-  final int count;
-  final bool selected;
-  final VoidCallback onTap;
+  final AppController controller;
+  final ProxyGroup group;
+  final List<String> members;
+  final Set<String> groupNames;
+  final bool expanded;
+  final VoidCallback onToggle;
 
   @override
-  State<_GroupTabPill> createState() => _GroupTabPillState();
+  State<_GroupCard> createState() => _GroupCardState();
 }
 
-class _GroupTabPillState extends State<_GroupTabPill> {
+class _GroupCardState extends State<_GroupCard> {
   bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    final selected = widget.selected;
+    final group = widget.group;
+    final delay = widget.controller.latencyForTag(group.now);
+
     return MouseRegion(
-      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        decoration: BoxDecoration(
+          color: mc.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: _hovered ? mc.borderStrong : mc.border),
+          boxShadow: MerdianTheme.cardShadowFor(mc),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildHeader(mc, group, delay),
+            if (widget.expanded) ...[
+              Divider(height: 1, thickness: 1, color: mc.borderSubtle),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildMembers(mc),
+                    const SizedBox(height: 10),
+                    _buildFooter(mc),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader(MerdianColors mc, ProxyGroup group, int? delay) {
+    final isSelector = group.isSelectable;
+    final delayText = delay != null ? '$delay ms' : '未测速';
+
+    return Material(
+      type: MaterialType.transparency,
       child: InkWell(
-        borderRadius: BorderRadius.circular(9),
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-          decoration: BoxDecoration(
-            color: selected
-                ? mc.accentSoft
-                : (_hovered ? mc.surfaceHover : mc.surfaceRecessed),
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(
-              color: selected
-                  ? mc.accent
-                  : (_hovered ? mc.borderStrong : mc.borderSubtle),
-              width: selected ? 1.3 : 1.0,
-            ),
-          ),
+        key: ValueKey('group-header-${group.name}'),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+        onTap: widget.onToggle,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
           child: Row(
-            mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                width: 7,
-                height: 7,
+                width: 38,
+                height: 38,
                 decoration: BoxDecoration(
-                  color: selected ? mc.accent : mc.borderStrong,
-                  shape: BoxShape.circle,
-                  boxShadow: selected
-                      ? [
-                          BoxShadow(
-                            color: mc.accent.withValues(alpha: 0.5),
-                            blurRadius: 6,
+                  color: mc.accentSoft,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: mc.accent.withValues(alpha: 0.22)),
+                ),
+                alignment: Alignment.center,
+                child: Icon(
+                  isSelector ? Icons.alt_route_rounded : Icons.speed_rounded,
+                  size: 19,
+                  color: mc.accent,
+                ),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      group.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: mc.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            group.now,
+                            key: ValueKey('group-now-${group.name}'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: MerdianTheme.mono(
+                              size: 11.5,
+                              color: mc.inkSecondary,
+                            ),
                           ),
-                        ]
-                      : null,
+                        ),
+                        Text(
+                          ' · ',
+                          style: MerdianTheme.mono(
+                            size: 11.5,
+                            color: mc.inkMuted,
+                          ),
+                        ),
+                        Text(
+                          delayText,
+                          style: MerdianTheme.mono(
+                            size: 11.5,
+                            weight: FontWeight.w600,
+                            color: mc.latencyColor(delay),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(width: 7),
-              Text(
-                widget.name,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: selected ? mc.accent : mc.inkPrimary,
-                ),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                widget.type,
-                style: MerdianTheme.mono(
-                  size: 10.5,
-                  color: selected ? mc.accent : mc.inkMuted,
-                ),
-              ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 5,
-                  vertical: 1,
+                  horizontal: 7,
+                  vertical: 2.5,
                 ),
                 decoration: BoxDecoration(
-                  color: selected ? mc.surface : mc.surfaceHover,
+                  color: mc.surfaceRecessed,
                   borderRadius: BorderRadius.circular(7),
-                  border: Border.all(
-                    color: selected
-                        ? mc.accent.withValues(alpha: 0.25)
-                        : mc.borderSubtle,
-                  ),
+                  border: Border.all(color: mc.borderSubtle),
                 ),
                 child: Text(
-                  '${widget.count}',
+                  group.type,
                   style: MerdianTheme.mono(
                     size: 10.5,
                     weight: FontWeight.w600,
-                    color: selected ? mc.accent : mc.inkMuted,
+                    color: mc.inkSecondary,
                   ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              AnimatedRotation(
+                turns: widget.expanded ? 0.5 : 0,
+                duration: const Duration(milliseconds: 160),
+                child: Icon(
+                  Icons.expand_more_rounded,
+                  size: 20,
+                  color: mc.inkMuted,
                 ),
               ),
             ],
@@ -402,242 +455,262 @@ class _GroupTabPillState extends State<_GroupTabPill> {
       ),
     );
   }
+
+  Widget _buildMembers(MerdianColors mc) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // 卡片够宽时成员排两列，窄卡片单列，避免标签被挤成省略号。
+        final tileWidth = constraints.maxWidth >= 380
+            ? (constraints.maxWidth - 8) / 2
+            : constraints.maxWidth;
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final tag in widget.members)
+              SizedBox(
+                width: tileWidth,
+                child: _MemberTile(
+                  key: ValueKey('member-${widget.group.name}-$tag'),
+                  controller: widget.controller,
+                  group: widget.group,
+                  tag: tag,
+                  node: widget.controller.findNodeByTag(tag),
+                  isGroupTag: widget.groupNames.contains(tag),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildFooter(MerdianColors mc) {
+    final ctrl = widget.controller;
+    final testing = ctrl.isBatchTesting;
+    // 组名与 direct 不是可测速的真实 outbound，传进去会被内核跳过。
+    final targets = widget.group.all
+        .where((t) => t != 'auto' && t != 'direct')
+        .toList();
+
+    return Row(
+      children: [
+        Text(
+          '共 ${widget.group.all.length} 个成员',
+          style: MerdianTheme.mono(size: 10.5, color: mc.inkMuted),
+        ),
+        const Spacer(),
+        Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(7),
+            onTap: testing || targets.isEmpty
+                ? null
+                : () => ctrl.testAllNodesDelay(targets),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: mc.surfaceRecessed,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: mc.borderSubtle),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (testing)
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.6,
+                        valueColor: AlwaysStoppedAnimation<Color>(mc.accent),
+                      ),
+                    )
+                  else
+                    Icon(
+                      Icons.network_check_rounded,
+                      size: 13,
+                      color: mc.inkSecondary,
+                    ),
+                  const SizedBox(width: 5),
+                  Text(
+                    testing ? '测速中...' : '测速本组',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: mc.inkSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _NodeMatrixCard extends StatefulWidget {
-  const _NodeMatrixCard({
+/// 展开区里的成员小块：tag、次要信息与可点击的延迟胶囊。
+class _MemberTile extends StatefulWidget {
+  const _MemberTile({
+    super.key,
+    required this.controller,
+    required this.group,
     required this.tag,
     required this.node,
-    required this.selected,
-    required this.selectable,
-    required this.delayMs,
-    required this.testing,
-    required this.onSelect,
-    required this.onTestDelay,
+    required this.isGroupTag,
   });
 
+  final AppController controller;
+  final ProxyGroup group;
   final String tag;
   final ProxyNode? node;
-  final bool selected;
-  final bool selectable;
-  final int? delayMs;
-  final bool testing;
-  final VoidCallback? onSelect;
-  final VoidCallback onTestDelay;
+  final bool isGroupTag;
 
   @override
-  State<_NodeMatrixCard> createState() => _NodeMatrixCardState();
+  State<_MemberTile> createState() => _MemberTileState();
 }
 
-class _NodeMatrixCardState extends State<_NodeMatrixCard> {
+class _MemberTileState extends State<_MemberTile> {
   bool _hovered = false;
   bool _badgeHovered = false;
+
+  String _subtitle() {
+    final tag = widget.tag;
+    if (tag == 'direct') return '直连';
+    if (widget.isGroupTag) return '策略组';
+    final node = widget.node;
+    if (node == null) return '出站';
+    final protocol = node.displayProtocol;
+    if (node.server.isEmpty) return protocol;
+    return '$protocol · ${node.server}';
+  }
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
+    final ctrl = widget.controller;
     final tag = widget.tag;
-    final node = widget.node;
-    final selected = widget.selected;
-    final delayMs = widget.delayMs;
-    final selectable = widget.selectable;
-
-    final protocol = node?.displayProtocol ??
-        (tag == 'auto'
-            ? 'URLTest 自动选优'
-            : (tag == 'direct' ? 'Direct 直连' : 'Outbound'));
-    final endpoint = node != null && node.server.isNotEmpty
-        ? node.endpointLabel
-        : (tag == 'auto' ? '周期性低延迟探测' : '绕过代理由本机直接出站');
-
-    final features = <String>[
-      if (node?.realityEnabled == true) 'Reality',
-      if (node?.tlsEnabled == true && node?.realityEnabled != true) 'TLS',
-      if (node != null && node.transport.isNotEmpty)
-        node.transport.toUpperCase(),
-    ];
+    final selected = widget.group.now == tag;
+    // 只有 Selector 组允许切换成员；URLTest 的成员只读，但可单独测速。
+    final selectable = widget.group.isSelectable;
+    final delay = ctrl.latencyForTag(tag);
+    final testing = ctrl.isTestingTag(tag);
 
     return MouseRegion(
       cursor: selectable ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: widget.onSelect,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
+      child: GestureDetector(
+        onTap: selectable
+            ? () => ctrl.selectOutbound(
+                groupName: widget.group.name,
+                outboundTag: tag,
+              )
+            : null,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.fromLTRB(9, 7, 7, 7),
+          decoration: BoxDecoration(
+            color: selected
+                ? Color.alphaBlend(
+                    mc.accent.withValues(alpha: 0.08),
+                    mc.surface,
+                  )
+                : (_hovered && selectable
+                      ? mc.surfaceHover
+                      : mc.surfaceRecessed),
+            borderRadius: BorderRadius.circular(9),
+            border: Border.all(
               color: selected
-                  ? Color.alphaBlend(
-                      mc.accent.withValues(alpha: 0.06),
-                      mc.surface,
-                    )
-                  : (_hovered ? mc.surfaceHover : mc.surface),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: selected
-                    ? mc.accent
-                    : (_hovered ? mc.borderStrong : mc.border),
-                width: selected ? 1.3 : 1.0,
-              ),
-              boxShadow: MerdianTheme.cardShadowFor(mc),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 7,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: selected ? mc.accent : mc.borderStrong,
-                        shape: BoxShape.circle,
-                        boxShadow: selected
-                            ? [
-                                BoxShadow(
-                                  color: mc.accent.withValues(alpha: 0.5),
-                                  blurRadius: 6,
-                                ),
-                              ]
-                            : null,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        tag,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w600,
-                          color: mc.inkPrimary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      onEnter: (_) => setState(() => _badgeHovered = true),
-                      onExit: (_) => setState(() => _badgeHovered = false),
-                      child: GestureDetector(
-                        onTap: widget.onTestDelay,
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 140),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: mc.latencyBg(delayMs),
-                            borderRadius: BorderRadius.circular(7),
-                            border: Border.all(
-                              color: _badgeHovered
-                                  ? mc.borderStrong
-                                  : (delayMs != null
-                                      ? mc.latencyColor(delayMs)
-                                          .withValues(alpha: 0.3)
-                                      : mc.borderSubtle),
-                            ),
-                          ),
-                          child: widget.testing
-                              ? SizedBox(
-                                  width: 11,
-                                  height: 11,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 1.6,
-                                    valueColor: AlwaysStoppedAnimation<Color>(
-                                      mc.accent,
-                                    ),
-                                  ),
-                                )
-                              : Text(
-                                  delayMs != null ? '$delayMs ms' : '测速',
-                                  style: MerdianTheme.mono(
-                                    size: 10.5,
-                                    weight: FontWeight.w600,
-                                    color: mc.latencyColor(delayMs),
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                Row(
-                  children: [
-                    _NodeTagChip(
-                      text: protocol,
-                      fg: mc.inkSecondary,
-                      bg: mc.surfaceRecessed,
-                      borderColor: mc.borderSubtle,
-                    ),
-                    for (final feat in features) ...[
-                      const SizedBox(width: 5),
-                      _NodeTagChip(
-                        text: feat,
-                        fg: mc.accent,
-                        bg: mc.accentSoft,
-                        borderColor: mc.accent.withValues(alpha: 0.22),
-                      ),
-                    ],
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        endpoint,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.right,
-                        style: MerdianTheme.mono(
-                          size: 10.5,
-                          color: mc.inkMuted,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
+                  ? mc.accent
+                  : (_hovered && selectable
+                        ? mc.borderStrong
+                        : mc.borderSubtle),
+              width: selected ? 1.3 : 1.0,
             ),
           ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      tag,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: selected
+                            ? FontWeight.w700
+                            : FontWeight.w600,
+                        color: mc.inkPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      _subtitle(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MerdianTheme.mono(size: 10, color: mc.inkMuted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                onEnter: (_) => setState(() => _badgeHovered = true),
+                onExit: (_) => setState(() => _badgeHovered = false),
+                child: GestureDetector(
+                  onTap: () => ctrl.testNodeDelay(tag),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: mc.latencyBg(delay),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: _badgeHovered
+                            ? mc.borderStrong
+                            : (delay != null
+                                  ? mc
+                                        .latencyColor(delay)
+                                        .withValues(alpha: 0.3)
+                                  : mc.borderSubtle),
+                      ),
+                    ),
+                    child: testing
+                        ? SizedBox(
+                            width: 11,
+                            height: 11,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.6,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                mc.accent,
+                              ),
+                            ),
+                          )
+                        : Text(
+                            delay != null ? '$delay ms' : '测速',
+                            style: MerdianTheme.mono(
+                              size: 10,
+                              weight: FontWeight.w600,
+                              color: mc.latencyColor(delay),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
-  }
-}
-
-/// 节点卡片内的微型标签：统一圆角 7 的胶囊。
-class _NodeTagChip extends StatelessWidget {
-  const _NodeTagChip({
-    required this.text,
-    required this.fg,
-    required this.bg,
-    required this.borderColor,
-  });
-
-  final String text;
-  final Color fg;
-  final Color bg;
-  final Color borderColor;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: borderColor),
-      ),
-      child: Text(
-        text,
-        maxLines: 1,
-        style: MerdianTheme.mono(size: 10.5, color: fg),
       ),
     );
   }
