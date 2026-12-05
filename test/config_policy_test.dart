@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -8,6 +9,7 @@ import 'package:merdian/core/config/config_synthesizer.dart';
 import 'package:merdian/core/config/dns_route_builder.dart';
 import 'package:merdian/core/config/outbound_graph.dart';
 import 'package:merdian/core/config/subscribe_template.dart';
+import 'package:merdian/core/engine/ffi_engine.dart';
 import 'package:merdian/core/models/app_settings.dart';
 import 'package:merdian/core/models/profile_entry.dart';
 import 'package:merdian/core/models/proxy_node.dart';
@@ -1030,6 +1032,257 @@ void main() {
       );
       expect((cfg['route'] as Map)['final'], 'proxy');
       expect((cfg['route'] as Map)['default_domain_resolver'], 'dns-direct');
+    });
+  });
+
+  group('混合模式 / DNS 关闭 / geosite-geoip 的真实内核回归', () {
+    // 固定目录：Go 内核 start 会 chdir 到 workDir 且 stop 后不切回，
+    // 目录在本进程内删不掉，只能复用。端口避开本机正在运行的 Merdian。
+    const workDirPath = 'test/tmp_core_fix_start';
+    const mixedPort = 47894;
+    const clashApiPort = 49094;
+
+    // 内核 start 会 chdir 到 workDir，之后相对路径解析不到 DLL；
+    // 在第一个用例之前把库路径与工作目录都解析成绝对路径。
+    String? libraryPath;
+    late String absoluteWorkDir;
+    setUpAll(() {
+      libraryPath = FfiSingBoxEngine.resolveLibraryPath();
+      absoluteWorkDir = Directory(workDirPath).absolute.path;
+    });
+
+    Directory workDir() {
+      final dir = Directory(absoluteWorkDir);
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      return dir;
+    }
+
+    /// 出站 tag 为「直连」/「我的节点」的原生配置：两者都不是 App 的
+    /// 约定名，任何写死 `direct` / `proxy` 的规则都会被丢掉。
+    Map<String, dynamic> nativeProfile({
+      String? nodeDomainResolver,
+      bool withDns = true,
+    }) =>
+        {
+          'outbounds': [
+            {'type': 'direct', 'tag': '直连'},
+            {
+              'type': 'vless',
+              'tag': '我的节点',
+              'server': 'hk.example.net',
+              'server_port': 443,
+              'uuid': '11111111-1111-1111-1111-111111111111',
+              'domain_resolver': ?nodeDomainResolver,
+            },
+          ],
+          if (withDns)
+            'dns': {
+              'servers': [
+                {'type': 'udp', 'tag': 'orig-dns', 'server': '9.9.9.9'},
+              ],
+              'rules': <Map<String, dynamic>>[],
+              'final': 'orig-dns',
+            },
+          'route': {'rules': <Map<String, dynamic>>[], 'final': '我的节点'},
+        };
+
+    /// 启动真实内核。没有本地 boxcore 时返回 false，由用例决定跳过，
+    /// 与 `test/builtin_template_test.dart` 的约定保持一致。
+    Future<bool> startAndStop(String cfg) async {
+      final engine = FfiSingBoxEngine(customLibraryPath: libraryPath ?? '');
+      if (!await engine.isAvailable()) return false;
+      await engine.start(cfg, workDir: workDir().path);
+      await engine.stop();
+      return true;
+    }
+
+    /// Map 的 `==` 是引用相等，`contains` 对 Map 元素永远是 false；
+    /// 用规范化 JSON 比较。
+    bool hasRule(
+      List<Map<String, dynamic>> rules,
+      Map<String, dynamic> expected,
+    ) =>
+        rules.any((rule) => canonicalJson(rule) == canonicalJson(expected));
+
+    test('混合模式用户规则写入真实 tag，内核 start 成功', () async {
+      const settings = AppSettings(
+        mixedPort: mixedPort,
+        clashApiPort: clashApiPort,
+        // 导入配置后由 importDnsRouteFromConfig 填入的真实 tag。
+        routeFinal: '我的节点',
+        dnsFinal: 'orig-dns',
+        dnsDirectServerTag: 'orig-dns',
+        routeRules: [
+          RouteRule(
+            id: 'to-direct',
+            name: '直连规则',
+            domainSuffixes: ['direct.example'],
+            action: RouteRuleAction.direct,
+          ),
+          RouteRule(
+            id: 'to-proxy',
+            name: '代理规则',
+            domainSuffixes: ['proxy.example'],
+            action: RouteRuleAction.proxy,
+          ),
+        ],
+        dnsRules: [
+          DnsRule(
+            id: 'dns-real-tag',
+            name: '真实服务器',
+            domainSuffixes: ['dns.example'],
+            server: 'orig-dns',
+          ),
+        ],
+      );
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(nativeProfile()),
+          settings: settings,
+        ),
+      );
+
+      final rules = _rules(cfg);
+      expect(
+        hasRule(rules, {'domain_suffix': ['direct.example'], 'outbound': '直连'}),
+        isTrue,
+        reason: '直连动作必须写配置里真实的直连出站，而不是 direct；实际 $rules',
+      );
+      expect(
+        hasRule(rules, {'domain_suffix': ['proxy.example'], 'outbound': '我的节点'}),
+        isTrue,
+        reason: '代理动作必须写配置里真实的代理出站，而不是 proxy；实际 $rules',
+      );
+      // 用户 DNS 规则指向配置里真实存在的 server tag，_overlayDns 的
+      // serverTags 判断不能把它误丢。
+      expect(
+        hasRule(
+          _dnsRules(cfg),
+          {'domain_suffix': ['dns.example'], 'server': 'orig-dns'},
+        ),
+        isTrue,
+        reason: '实际 DNS 规则 ${_dnsRules(cfg)}',
+      );
+      // 不能出现约定名：配置里没有 proxy / direct 出站。
+      for (final rule in rules) {
+        final target = rule['outbound'];
+        if (target is String) {
+          expect(target, isNot('proxy'));
+          expect(target, isNot('direct'));
+        }
+      }
+      expect(findOutboundGraphIssues(cfg), isEmpty);
+
+      if (!await startAndStop(jsonEncode(cfg))) {
+        markTestSkipped('本地没有 boxcore，跳过真实内核校验');
+      }
+    }, timeout: const Timeout(Duration(seconds: 120)));
+
+    test('DNS 关闭时清掉所有 domain_resolver，内核 start 成功', () async {
+      const settings = AppSettings(
+        mixedPort: mixedPort,
+        clashApiPort: clashApiPort,
+        dnsEnabled: false,
+        routeFinal: '我的节点',
+      );
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(nativeProfile(nodeDomainResolver: 'orig-dns')),
+          settings: settings,
+        ),
+      );
+
+      expect(cfg.containsKey('dns'), isFalse);
+      expect((cfg['route'] as Map).containsKey('default_domain_resolver'),
+          isFalse);
+      // 整个 dns 块都没了，任何 domain_resolver 都是悬空引用：
+      // 内核会报 `initialize outbound[0]: domain resolver not found: orig-dns`。
+      for (final key in const ['outbounds', 'inbounds', 'endpoints']) {
+        for (final item in (cfg[key] as List? ?? const [])) {
+          if (item is Map) {
+            expect(item.containsKey('domain_resolver'), isFalse,
+                reason: '$key 里的 ${item['tag']} 仍带 domain_resolver');
+          }
+        }
+      }
+
+      if (!await startAndStop(jsonEncode(cfg))) {
+        markTestSkipped('本地没有 boxcore，跳过真实内核校验');
+      }
+    }, timeout: const Timeout(Duration(seconds: 120)));
+
+    test('geosite / geoip 不再进入配置，内核 start 成功', () async {
+      const settings = AppSettings(
+        mixedPort: mixedPort,
+        clashApiPort: clashApiPort,
+        dnsRules: [
+          DnsRule(
+            id: 'geosite-only',
+            name: 'geosite',
+            geosite: ['geosite-cn'],
+            server: 'dns-direct',
+          ),
+        ],
+        routeRules: [
+          RouteRule(
+            id: 'geoip-only',
+            name: 'geoip',
+            geoip: ['cn'],
+            action: RouteRuleAction.direct,
+          ),
+        ],
+      );
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _profile(),
+          settings: settings,
+        ),
+      );
+
+      // rule_set 需要 route.rule_set 定义，精简合成从不生成；
+      // geoip 在 sing-box 1.12 起被移除。两者都会让内核拒绝整份配置。
+      for (final rule in _dnsRules(cfg)) {
+        expect(rule.containsKey('rule_set'), isFalse);
+      }
+      for (final rule in _rules(cfg)) {
+        expect(rule.containsKey('geoip'), isFalse);
+      }
+
+      if (!await startAndStop(jsonEncode(cfg))) {
+        markTestSkipped('本地没有 boxcore，跳过真实内核校验');
+      }
+    }, timeout: const Timeout(Duration(seconds: 120)));
+
+    test('旧动作 id 回退到等价动作', () {
+      // block 与 reject 输出逐字节相同，direct 与 route 相同；
+      // 旧 settings.json 里可能还是旧 id。
+      expect(RouteRuleAction.fromId('block'), RouteRuleAction.reject);
+      expect(RouteRuleAction.fromId('reject'), RouteRuleAction.reject);
+      expect(DnsRuleAction.fromId('direct'), DnsRuleAction.route);
+      expect(DnsRuleAction.fromId('route'), DnsRuleAction.route);
+      // 新写入的 json 不再出现旧 id。
+      const routeRule = RouteRule(
+        id: 'r',
+        name: 'r',
+        domainSuffixes: ['a.example'],
+        action: RouteRuleAction.reject,
+      );
+      expect(routeRule.toJson()['action'], 'reject');
+      const dnsRule = DnsRule(
+        id: 'd',
+        name: 'd',
+        domainSuffixes: ['a.example'],
+        action: DnsRuleAction.route,
+      );
+      expect(dnsRule.toJson()['action'], 'route');
+      expect(
+        RouteRule.fromJson({'id': 'r', 'name': 'r', 'action': 'block'}).action,
+        RouteRuleAction.reject,
+      );
+      expect(
+        DnsRule.fromJson({'id': 'd', 'name': 'd', 'action': 'direct'}).action,
+        DnsRuleAction.route,
+      );
     });
   });
 }

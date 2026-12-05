@@ -49,15 +49,18 @@ List<Map<String, dynamic>> userDnsRules(AppSettings settings) =>
 
 /// 用户可编辑的路由规则（已按绕过开关与启用状态过滤）。
 ///
-/// 「代理」动作写成当前生效配置里代理出站的**真实 tag**：导入的原生配置
-/// 往往不叫 `proxy`，写死 `outbound: proxy` 会留下悬空引用，内核 start 失败。
+/// 「代理」与「直连」动作都写成当前生效配置里的**真实 tag**：导入的原生
+/// 配置往往不叫 `proxy` / `direct`，写死逻辑名会留下悬空引用，混合模式下
+/// 规则会被整条丢弃（内核 start 也会失败）。
 List<Map<String, dynamic>> userRouteRules(
   AppSettings settings, {
   String? proxyTag,
+  String? directTag,
 }) =>
     buildRouteRules(
       effectiveRouteRules(settings),
       proxyTag: proxyTag ?? settings.effectiveRouteProxyOutboundTag,
+      directTag: directTag ?? logicalDirectTag,
     );
 
 /// 路由规则的固定前缀，按「最具体 → 最宽泛」排列：
@@ -550,6 +553,11 @@ Map<String, dynamic> applySettingsOverlay(
         ..remove('default_domain_resolver');
       root['route'] = copy;
     }
+    // 整个 dns 块都没了，出站/入站/端点上任何 domain_resolver 都是悬空引用。
+    // 内核在拨号器初始化时才解析它，表现为
+    // `initialize outbound[0]: domain resolver not found: orig-dns`，
+    // check config 抓不到。必须全部清掉。
+    _dropStaleDomainResolvers(root);
   } else if (origin != ConfigOrigin.generated) {
     _overlayDns(root, settings);
   }
@@ -612,14 +620,19 @@ void _replaceProfileDnsRoute(Map<String, dynamic> root, AppSettings settings) {
 /// `domain_resolver` 会留下悬空引用；内核在拨号器初始化时才解析它，
 /// 表现为启动失败而不是 check 报错。去掉字段后内核退回
 /// `route.default_domain_resolver`，解析路径仍然由本页设置决定。
+///
+/// [dns] 为 null 表示整个 `dns` 块已被删除（`dnsEnabled == false`）：此时
+/// 任何 `domain_resolver` 都没有可指向的服务器，全部清掉。
 void _dropStaleDomainResolvers(
-  Map<String, dynamic> root,
-  Map<String, dynamic> dns,
-) {
-  final serverTags = <String>{
-    for (final server in _asMapList(dns['servers']))
-      if (server['tag'] is String) server['tag'] as String,
-  };
+  Map<String, dynamic> root, [
+  Map<String, dynamic>? dns,
+]) {
+  final Set<String>? serverTags = dns == null
+      ? null
+      : <String>{
+          for (final server in _asMapList(dns['servers']))
+            if (server['tag'] is String) server['tag'] as String,
+        };
   for (final key in const ['outbounds', 'inbounds', 'endpoints']) {
     final items = root[key];
     if (items is! List) continue;
@@ -637,12 +650,16 @@ void _dropStaleDomainResolvers(
   }
 }
 
+/// [serverTags] 为 null 时无条件移除 `domain_resolver`（DNS 块已整体删除）。
 Map<String, dynamic> _withoutStaleDomainResolver(
   Map<String, dynamic> item,
-  Set<String> serverTags,
+  Set<String>? serverTags,
 ) {
   final resolver = item['domain_resolver'];
   if (resolver == null) return item;
+  if (serverTags == null) {
+    return Map<String, dynamic>.from(item)..remove('domain_resolver');
+  }
   final server = resolver is Map ? resolver['server'] : resolver;
   if (server is! String || server.isEmpty || serverTags.contains(server)) {
     return item;
@@ -693,12 +710,27 @@ void _overlayRoute(Map<String, dynamic> root, AppSettings settings) {
 
   final rules = _asMapList(route['rules']);
   final seen = <String>{for (final rule in rules) canonicalJson(rule)};
+  final outbounds = _asMapList(root['outbounds']);
   final outboundTags = <String>{
-    for (final outbound in _asMapList(root['outbounds']))
+    for (final outbound in outbounds)
       if (outbound['tag'] is String) outbound['tag'] as String,
   };
+  // 导入配置的直连/代理出站常常不叫 `direct` / `proxy`。以配置里的真实出站
+  // 为准：设置里记录的 tag 在配置中存在就用它，否则按出站类型反查。
+  // 两个都找不到时退回逻辑名，下面的存在性检查会把规则丢掉，不会留下悬空
+  // 引用。
+  final directTag =
+      resolveProfileDirectOutbound(outbounds) ?? logicalDirectTag;
+  final configuredProxy = settings.effectiveRouteProxyOutboundTag;
+  final proxyTag = outboundTags.contains(configuredProxy)
+      ? configuredProxy
+      : resolveProfileProxyOutbound(outbounds) ?? configuredProxy;
 
-  for (final rule in userRouteRules(settings)) {
+  for (final rule in userRouteRules(
+    settings,
+    proxyTag: proxyTag,
+    directTag: directTag,
+  )) {
     final target = rule['outbound'];
     if (target is String && target.isNotEmpty && !outboundTags.contains(target)) {
       continue;

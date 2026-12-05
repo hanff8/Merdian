@@ -218,7 +218,8 @@ native/                                各平台生成的核心动态库与 macO
 - 移除已有的 Mixed/TUN inbound，按设置重建 `buildAppInbounds`（Mixed + 可选 TUN），保留其他 inbound；
 - 覆盖 `experimental.clash_api` 的 App 管理字段（地址、secret、默认模式），保留 `external_ui` 等扩展项；
 - 合并用户 DNS/route 规则（跳过指向不存在 server/outbound tag 的规则），校准 `dns.final` 与 `route.final`，同步 `independent_cache` 与 `auto_detect_interface`；
-- `dnsEnabled == false` 时删除 `dns` 块及残留的 `route.default_domain_resolver`。
+- `dnsEnabled == false` 时删除 `dns` 块、残留的 `route.default_domain_resolver`，并清掉 outbounds / inbounds / endpoints 上**所有** `domain_resolver`（整个 dns 块都没了，它们全是悬空引用，内核会报 `initialize outbound[0]: domain resolver not found: <tag>`）。
+- 混合模式追加用户规则时，「代理」「直连」都写配置里的**真实出站 tag**：设置记录的 tag 在 outbounds 中存在就用它，否则按出站类型反查（`resolveProfileProxyOutbound` / `resolveProfileDirectOutbound`）。写死 `proxy` / `direct` 会让规则被存在性检查整条丢掉。
 
 因此原生 JSON 也会跟随 `AppSettings`，不要再假设它会完全绕过设置。
 
@@ -241,6 +242,10 @@ native/                                各平台生成的核心动态库与 macO
 - 「路由编辑」页签编辑的是「模板与部署」共享的草稿，与运行配置无关，页签顶部有说明文字。
 
 `check config` **不校验悬空引用**：指向不存在的 server/outbound 的 DNS 规则、路由规则、`dns.final`、`route.final`、`domain_resolver`，只有真正 `start` 才报错。验证这类改动必须跑真实 start（`test/builtin_template_test.dart` 的「真实内核校验」组），check 通过不代表没有悬空引用。
+
+**`DnsRule.geosite` / `RouteRule.geoip` 不进配置**：前者会被写成 `rule_set`，而精简合成从不生成 `route.rule_set` 定义（`rule-set not found`）；后者在 sing-box 1.12 起随 geoip 数据库移除。两个字段只为兼容旧 `settings.json` 保留，`fromJson` 仍能解析，但构建器不再输出。一条规则若除了 geosite / geoip 之外没有任何匹配条件就整条跳过——否则会退化成「匹配全部」。需要地理分组时用 `ip_cidr` 或域名列表。
+
+`RouteRuleAction.block` / `DnsRuleAction.direct` 已删除（输出与 `reject` / `route` 逐字节相同），`fromId` 分别回退到 `reject` / `route`；新写入的 JSON 不会出现旧 id。
 
 ### 4.2 配置必须能被真实内核接受
 
