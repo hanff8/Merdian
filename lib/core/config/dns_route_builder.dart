@@ -14,18 +14,22 @@
 ///   - routeServer  -> route to `server` (implicit, the default behaviour)
 ///   - route        -> `action: 'route'` with `server`
 ///   - reject       -> `action: 'reject'`
-///   - direct       -> legacy alias for routing to the direct server tag
+///
+/// 旧的 `direct` 动作已删除：它输出 `{action: 'route', server: <直连服务器>}`，
+/// 与 `route` 逐字节相同，保留两个值只会让界面出现两个行为一样的选项。
+/// 旧 settings.json 里的 `direct` 由 [DnsRuleAction.fromId] 回退到 `route`。
 enum DnsRuleAction {
   routeServer('route_server', '指定服务器'),
   route('route', '路由到服务器'),
-  reject('reject', '拒绝解析'),
-  direct('direct', '直连');
+  reject('reject', '拒绝解析');
 
   const DnsRuleAction(this.id, this.label);
   final String id;
   final String label;
 
   static DnsRuleAction fromId(String? id) {
+    // 兼容旧数据：`direct` 曾经是 `route` 的别名。
+    if (id == 'direct') return DnsRuleAction.route;
     return DnsRuleAction.values.firstWhere(
       (item) => item.id == id,
       orElse: () => DnsRuleAction.routeServer,
@@ -124,18 +128,21 @@ class DnsRule {
 ///   - proxy  -> `outbound: 'proxy'` (the selector)
 ///   - direct -> `outbound: 'direct'`
 ///   - reject -> `action: 'reject'`
-///   - block  -> `action: 'reject'` (alias kept for UI naming)
+///
+/// 旧的 `block` 动作已删除：它和 `reject` 输出逐字节相同。旧 settings.json
+/// 里的 `block` 由 [RouteRuleAction.fromId] 回退到 `reject`。
 enum RouteRuleAction {
   proxy('proxy', '代理'),
   direct('direct', '直连'),
-  reject('reject', '拒绝'),
-  block('block', '阻断');
+  reject('reject', '拒绝');
 
   const RouteRuleAction(this.id, this.label);
   final String id;
   final String label;
 
   static RouteRuleAction fromId(String? id) {
+    // 兼容旧数据：`block` 曾经是 `reject` 的别名。
+    if (id == 'block') return RouteRuleAction.reject;
     return RouteRuleAction.values.firstWhere(
       (item) => item.id == id,
       orElse: () => RouteRuleAction.proxy,
@@ -381,6 +388,12 @@ List<String> _stringList(Object? value) {
 ///
 /// Each enabled rule emits a matcher plus a `server` (for route_server/route)
 /// or an `action`.  Returns an empty list when no enabled rules exist.
+///
+/// `DnsRule.geosite` **不输出**：它会被写成 `rule_set: [...]`，而精简合成
+/// 从不生成 `route.rule_set` 定义，内核 start 直接报 `rule-set not found`。
+/// 字段本身保留是为了让旧 settings.json 还能解析；这类规则在配置里只剩
+/// 其他匹配条件，若除了 geosite 之外没有任何条件则整条跳过——否则会变成
+/// 一条「匹配全部」的 DNS 规则，静默劫持所有解析。
 List<Map<String, dynamic>> buildDnsRules(List<DnsRule> rules) {
   final out = <Map<String, dynamic>>[];
   for (final rule in rules) {
@@ -392,15 +405,14 @@ List<Map<String, dynamic>> buildDnsRules(List<DnsRule> rules) {
     if (rule.domainKeywords.isNotEmpty) {
       entry['domain_keyword'] = rule.domainKeywords;
     }
-    if (rule.geosite.isNotEmpty) {
-      entry['rule_set'] = rule.geosite;
-    }
     if (rule.ipIsPrivate) {
       entry['ip_is_private'] = true;
     }
     if (rule.clashMode != null && rule.clashMode!.isNotEmpty) {
       entry['clash_mode'] = rule.clashMode;
     }
+    // geosite 是唯一条件：丢了它规则就没有匹配条件，跳过而不是放行全部。
+    if (entry.isEmpty && rule.geosite.isNotEmpty) continue;
     switch (rule.action) {
       case DnsRuleAction.routeServer:
         // Default sing-box behaviour: a bare `server` field routes the query.
@@ -410,9 +422,6 @@ List<Map<String, dynamic>> buildDnsRules(List<DnsRule> rules) {
         entry['server'] = rule.server;
       case DnsRuleAction.reject:
         entry['action'] = 'reject';
-      case DnsRuleAction.direct:
-        entry['action'] = 'route';
-        entry['server'] = rule.server;
     }
     out.add(entry);
   }
@@ -428,6 +437,10 @@ List<Map<String, dynamic>> buildDnsRules(List<DnsRule> rules) {
 /// 导入的原生配置里可能是任意名字（见 `AppSettings.routeProxyOutboundTag`）。
 /// [directTag] 同理：导入配置的直连出站常常不叫 `direct`，写死会留下悬空
 /// 引用，规则在混合模式下会被整条丢弃。
+///
+/// `RouteRule.geoip` **不输出**：sing-box 1.12 起移除了 geoip 数据库，
+/// `geoip: [...]` 会让内核报 `geoip database is deprecated ... removed`。
+/// 字段保留只是为了兼容旧 settings.json；`ip_cidr` 仍然是可用写法。
 List<Map<String, dynamic>> buildRouteRules(
   List<RouteRule> rules, {
   String proxyTag = 'proxy',
@@ -462,15 +475,14 @@ List<Map<String, dynamic>> buildRouteRules(
     if (rule.domainKeywords.isNotEmpty) {
       entry['domain_keyword'] = rule.domainKeywords;
     }
-    if (rule.geoip.isNotEmpty) {
-      entry['geoip'] = rule.geoip;
-    }
     if (rule.inboundTags.isNotEmpty) {
       entry['inbound'] = rule.inboundTags;
     }
     if (rule.clashMode != null && rule.clashMode!.isNotEmpty) {
       entry['clash_mode'] = rule.clashMode;
     }
+    // geoip 是唯一条件：丢掉它规则就没有匹配条件了，跳过而不是匹配全部。
+    if (entry.isEmpty && rule.geoip.isNotEmpty) continue;
 
     switch (rule.action) {
       case RouteRuleAction.proxy:
@@ -478,7 +490,6 @@ List<Map<String, dynamic>> buildRouteRules(
       case RouteRuleAction.direct:
         entry['outbound'] = directTag;
       case RouteRuleAction.reject:
-      case RouteRuleAction.block:
         entry['action'] = 'reject';
     }
     out.add(entry);

@@ -377,7 +377,11 @@ List<DnsRule> _importDnsRules(
       clashMode: _nonEmptyString(raw['clash_mode']),
       ipIsPrivate: raw['ip_is_private'] == true,
     );
-    final builtinRule = builtin[canonicalJson(buildDnsRules([rule]).first)];
+    // geosite 不再进入配置；只有 geosite 的规则构建结果为空，比对时按
+    // 「不匹配任何内置规则」处理。
+    final built = buildDnsRules([rule]);
+    final builtinRule =
+        built.isEmpty ? null : builtin[canonicalJson(built.first)];
     if (builtinRule != null) {
       // 与内置三条规则等价：复用内置 id / 名称，让「恢复默认」和
       // 绕过开关继续生效。
@@ -520,8 +524,11 @@ List<RouteRule> _importRouteRules(
       clashMode: _nonEmptyString(raw['clash_mode']),
       ipIsPrivate: raw['ip_is_private'] == true,
     );
-    final canonical = canonicalJson(buildRouteRules([rule]).first);
-    final builtinRule = builtin[canonical];
+    // geoip 不再进入配置；只有 geoip 的规则构建结果为空，比对时用空串
+    // 兜底（它不会匹配任何内置规则）。
+    final built = buildRouteRules([rule]);
+    final builtinRule =
+        built.isEmpty ? null : builtin[canonicalJson(built.first)];
     if (builtinRule != null) {
       if (emittedBuiltinIds.add(builtinRule.id)) out.add(builtinRule);
       continue;

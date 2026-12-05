@@ -1204,5 +1204,77 @@ void main() {
 
       await startAndStop(jsonEncode(cfg));
     }, timeout: const Timeout(Duration(seconds: 120)));
+
+    test('geosite / geoip 不再进入配置，内核 start 成功', () async {
+      const settings = AppSettings(
+        mixedPort: mixedPort,
+        clashApiPort: clashApiPort,
+        dnsRules: [
+          DnsRule(
+            id: 'geosite-only',
+            name: 'geosite',
+            geosite: ['geosite-cn'],
+            server: 'dns-direct',
+          ),
+        ],
+        routeRules: [
+          RouteRule(
+            id: 'geoip-only',
+            name: 'geoip',
+            geoip: ['cn'],
+            action: RouteRuleAction.direct,
+          ),
+        ],
+      );
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(
+          profile: _profile(),
+          settings: settings,
+        ),
+      );
+
+      // rule_set 需要 route.rule_set 定义，精简合成从不生成；
+      // geoip 在 sing-box 1.12 起被移除。两者都会让内核拒绝整份配置。
+      for (final rule in _dnsRules(cfg)) {
+        expect(rule.containsKey('rule_set'), isFalse);
+      }
+      for (final rule in _rules(cfg)) {
+        expect(rule.containsKey('geoip'), isFalse);
+      }
+
+      await startAndStop(jsonEncode(cfg));
+    }, timeout: const Timeout(Duration(seconds: 120)));
+
+    test('旧动作 id 回退到等价动作', () {
+      // block 与 reject 输出逐字节相同，direct 与 route 相同；
+      // 旧 settings.json 里可能还是旧 id。
+      expect(RouteRuleAction.fromId('block'), RouteRuleAction.reject);
+      expect(RouteRuleAction.fromId('reject'), RouteRuleAction.reject);
+      expect(DnsRuleAction.fromId('direct'), DnsRuleAction.route);
+      expect(DnsRuleAction.fromId('route'), DnsRuleAction.route);
+      // 新写入的 json 不再出现旧 id。
+      const routeRule = RouteRule(
+        id: 'r',
+        name: 'r',
+        domainSuffixes: ['a.example'],
+        action: RouteRuleAction.reject,
+      );
+      expect(routeRule.toJson()['action'], 'reject');
+      const dnsRule = DnsRule(
+        id: 'd',
+        name: 'd',
+        domainSuffixes: ['a.example'],
+        action: DnsRuleAction.route,
+      );
+      expect(dnsRule.toJson()['action'], 'route');
+      expect(
+        RouteRule.fromJson({'id': 'r', 'name': 'r', 'action': 'block'}).action,
+        RouteRuleAction.reject,
+      );
+      expect(
+        DnsRule.fromJson({'id': 'd', 'name': 'd', 'action': 'direct'}).action,
+        DnsRuleAction.route,
+      );
+    });
   });
 }
