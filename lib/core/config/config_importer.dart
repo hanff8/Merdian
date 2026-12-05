@@ -11,7 +11,13 @@
 //     `unsupportedDnsRules` / `unsupportedRouteRules`，运行时原样保留；
 //   * 导入配置里的真实出站 / DNS server tag 写回 AppSettings 的
 //     `routeProxyOutboundTag` 等字段，避免用户一保存就写出悬空的
-//     `outbound: proxy`。
+//     `outbound: proxy`；
+//   * **只记 tag，不动 `remoteDns` / `directDns`**。这两个字段是「生成配置」
+//     的输入，属于用户手填的值。若导入时按配置文件回写，用户原本填的地址就
+//     被别人的配置冲掉，而且切回不带 raw JSON 的配置时也没有任何地方能把它
+//     还原回来——只会留下一份没人认识、却被用来生成配置的脏值。混合模式下
+//     界面要展示实际生效的服务器地址时，请用 [dnsServerAddressForTag] 直接
+//     从运行配置里读，而不是把它写进设置。
 
 import '../models/app_settings.dart';
 import 'config_policy.dart';
@@ -94,8 +100,6 @@ ConfigImportResult importDnsRouteFromConfig(
   // ---------------------------------------------------------------------
   final dnsRaw = config['dns'];
   final dnsMap = dnsRaw is Map ? Map<String, dynamic>.from(dnsRaw) : null;
-  var directDns = base.directDns;
-  var remoteDns = base.remoteDns;
   var directDnsTag = AppSettings.defaultDnsDirectServerTag;
   var remoteDnsTag = AppSettings.defaultDnsRemoteServerTag;
   var localDnsTag = AppSettings.defaultDnsLocalServerTag;
@@ -123,18 +127,14 @@ ConfigImportResult importDnsRouteFromConfig(
       switch (role) {
         case _DnsRole.direct:
           directDnsTag = tag.isEmpty ? directDnsTag : tag;
-          directDns = _dnsSpec(server, type) ?? directDns;
         case _DnsRole.remote:
           remoteDnsTag = tag.isEmpty ? remoteDnsTag : tag;
-          remoteDns = _dnsSpec(server, type) ?? remoteDns;
         case _DnsRole.local:
           localDnsTag = tag.isEmpty ? localDnsTag : tag;
       }
     }
     settings = settings.copyWith(
       dnsEnabled: true,
-      directDns: directDns,
-      remoteDns: remoteDns,
       dnsDirectServerTag: directDnsTag,
       dnsRemoteServerTag: remoteDnsTag,
       dnsLocalServerTag: localDnsTag,
@@ -292,7 +292,7 @@ _DnsRole? _dnsRole({
   return null;
 }
 
-/// 把 sing-box DNS server 还原成界面里 `directDns` / `remoteDns` 的字符串写法。
+/// 把 sing-box DNS server 还原成界面里的字符串写法。
 ///
 /// 与 [buildDnsServer] 互逆：udp → `host[:port]`，https → `https://host[:port]/path`，
 /// tls → `tls://host[:port]`。local / dhcp / fakeip 等没有对应写法，返回 null。
@@ -315,6 +315,27 @@ String? _dnsSpec(Map<String, dynamic> server, String type) {
     default:
       return null;
   }
+}
+
+/// 从一份 sing-box 配置里读出 [tag] 对应的 DNS server 地址（界面写法）。
+///
+/// 混合模式下运行配置的 DNS 完全来自配置文件，界面要显示「实际生效」的地址
+/// 就只能这样回读；不要把它写进 `AppSettings.remoteDns` / `directDns`——那两个
+/// 字段是生成配置的输入，属于用户手填的值。
+///
+/// 找不到 tag、或该 server 类型没有对应的界面写法（local / dhcp / fakeip 等）
+/// 时返回 null，由调用方显示「—」。
+String? dnsServerAddressForTag(Map<String, dynamic> config, String tag) {
+  final trimmed = tag.trim();
+  if (trimmed.isEmpty) return null;
+  final dns = config['dns'];
+  if (dns is! Map) return null;
+  for (final server in _mapList(dns['servers'])) {
+    if ((server['tag'] as String?)?.trim() != trimmed) continue;
+    final type = (server['type'] as String? ?? 'udp').toLowerCase();
+    return _dnsSpec(server, type);
+  }
+  return null;
 }
 
 List<DnsRule> _importDnsRules(

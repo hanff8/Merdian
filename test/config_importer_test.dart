@@ -188,9 +188,12 @@ void main() {
       expect(imported.routeProxyOutboundTag, '我的节点');
       // route.final 指向非 direct 出站 → 原样记 tag。
       expect(imported.routeFinal, '我的节点');
-      // DNS server 的 tag 名字是约定名，所以保持默认；地址被还原。
-      expect(imported.directDns, '223.5.5.5');
-      expect(imported.remoteDns, 'https://1.1.1.1/dns-query');
+      // DNS server 的 tag 名字是约定名，所以保持默认。
+      expect(imported.dnsDirectServerTag, 'dns-direct');
+      expect(imported.dnsRemoteServerTag, 'dns-remote');
+      // 地址不回写：base 是默认设置，导入后仍是默认值（恰好与配置一致）。
+      expect(imported.directDns, const AppSettings().directDns);
+      expect(imported.remoteDns, const AppSettings().remoteDns);
       expect(imported.dnsFinal, 'dns-remote');
 
       // 用户规则：代理动作写出真实 tag，拒绝动作保留。
@@ -432,6 +435,155 @@ void main() {
           ),
         ),
         isEmpty,
+      );
+    });
+  });
+
+  group('导入只记 tag，不动用户 DNS 地址', () {
+    Map<String, dynamic> configWithDns() => {
+          'outbounds': [
+            {'type': 'direct', 'tag': 'direct'},
+            {
+              'type': 'vless',
+              'tag': 'node',
+              'server': 'hk.example.net',
+              'server_port': 443,
+              'uuid': '11111111-1111-1111-1111-111111111111',
+            },
+          ],
+          'dns': {
+            'servers': [
+              {'type': 'udp', 'tag': 'dns-direct', 'server': '223.5.5.5'},
+              {
+                'type': 'https',
+                'tag': 'dns-remote',
+                'server': 'dns.google',
+                'path': '/dns-query',
+                'detour': 'node',
+              },
+              {'type': 'local', 'tag': 'dns-local'},
+            ],
+            'rules': [
+              {'domain_suffix': ['.cn'], 'server': 'dns-direct'},
+            ],
+            'final': 'dns-remote',
+          },
+          'route': {'final': 'node'},
+        };
+
+    test('导入不覆盖 base 里用户手填的 remoteDns / directDns，但 tag 正确', () {
+      const base = AppSettings(
+        remoteDns: 'https://user.example/dns-query',
+        directDns: '192.168.1.1',
+      );
+      final imported = importDnsRouteFromConfig(configWithDns(), base).settings;
+
+      // 用户手填的地址一个字节都不能动。
+      expect(imported.remoteDns, 'https://user.example/dns-query');
+      expect(imported.directDns, '192.168.1.1');
+      // tag 仍然被正确识别（这是要保留的内部映射）。
+      expect(imported.dnsRemoteServerTag, 'dns-remote');
+      expect(imported.dnsDirectServerTag, 'dns-direct');
+      expect(imported.dnsLocalServerTag, 'dns-local');
+    });
+
+    test('导入后 applySettingsOverlay(override=false) 不会用设置冲掉配置里的 DNS server', () {
+      const base = AppSettings(
+        remoteDns: 'https://user.example/dns-query',
+        directDns: '192.168.1.1',
+      );
+      final imported = importDnsRouteFromConfig(configWithDns(), base).settings;
+      final synthesized = _decode(
+        ConfigSynthesizer.synthesize(
+          profile: _rawProfile(configWithDns()),
+          settings: imported,
+        ),
+      );
+      final servers = ((synthesized['dns'] as Map)['servers'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(
+        servers.firstWhere((s) => s['tag'] == 'dns-direct')['server'],
+        '223.5.5.5',
+      );
+      expect(
+        servers.firstWhere((s) => s['tag'] == 'dns-remote')['server'],
+        'dns.google',
+      );
+      // 用户地址没有被塞进配置里。
+      expect(jsonEncode(synthesized['dns']), isNot(contains('user.example')));
+      expect(jsonEncode(synthesized['dns']), isNot(contains('192.168.1.1')));
+    });
+
+    test('没有 dns 块时仍把 dnsEnabled 置 false（事实映射，与地址无关）', () {
+      final result = importDnsRouteFromConfig(
+        {
+          'outbounds': [
+            {'type': 'direct', 'tag': 'direct'},
+          ],
+        },
+        const AppSettings(
+          dnsEnabled: true,
+          remoteDns: 'https://user.example/dns-query',
+        ),
+      );
+      expect(result.settings.dnsEnabled, isFalse);
+      expect(result.settings.remoteDns, 'https://user.example/dns-query');
+      expect(result.notes, isNotEmpty);
+    });
+  });
+
+  group('dnsServerAddressForTag', () {
+    final config = {
+      'dns': {
+        'servers': [
+          {'type': 'udp', 'tag': 'plain', 'server': '223.5.5.5'},
+          {'type': 'udp', 'tag': 'with-port', 'server': '9.9.9.9', 'server_port': 5353},
+          {
+            'type': 'https',
+            'tag': 'doh',
+            'server': 'dns.google',
+            'path': '/dns-query',
+            'server_port': 443,
+          },
+          {
+            'type': 'https',
+            'tag': 'doh-default-path',
+            'server': '1.1.1.1',
+          },
+          {'type': 'tls', 'tag': 'dot', 'server': 'dns.alidns.com', 'server_port': 853},
+          {'type': 'tls', 'tag': 'dot-default', 'server': 'dns.google'},
+          {'type': 'local', 'tag': 'local'},
+        ],
+      },
+    };
+
+    test('udp / https / tls 都能还原成界面写法', () {
+      expect(dnsServerAddressForTag(config, 'plain'), '223.5.5.5');
+      expect(dnsServerAddressForTag(config, 'with-port'), '9.9.9.9:5353');
+      expect(
+        dnsServerAddressForTag(config, 'doh'),
+        'https://dns.google:443/dns-query',
+      );
+      expect(
+        dnsServerAddressForTag(config, 'doh-default-path'),
+        'https://1.1.1.1/dns-query',
+      );
+      expect(
+        dnsServerAddressForTag(config, 'dot'),
+        'tls://dns.alidns.com:853',
+      );
+      expect(dnsServerAddressForTag(config, 'dot-default'), 'tls://dns.google');
+    });
+
+    test('tag 不存在 / 没有界面写法 / 没有 dns 块都返回 null', () {
+      expect(dnsServerAddressForTag(config, 'nope'), isNull);
+      expect(dnsServerAddressForTag(config, '  '), isNull);
+      // local 类型没有对应写法。
+      expect(dnsServerAddressForTag(config, 'local'), isNull);
+      expect(dnsServerAddressForTag(const {}, 'dns-remote'), isNull);
+      expect(
+        dnsServerAddressForTag(const {'dns': 'oops'}, 'dns-remote'),
+        isNull,
       );
     });
   });
