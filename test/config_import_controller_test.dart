@@ -56,7 +56,8 @@ ProfileEntry _rawEntry({
         'rules': [
           {'domain_suffix': ['orig.example'], 'outbound': proxyTag},
           // GUI 表达不了的字段，必须进 unsupported 提示。
-          {'network': 'udp', 'outbound': proxyTag},
+          // network / protocol 等已支持，改用逻辑规则类型。
+          {'type': 'logical', 'outbound': proxyTag},
         ],
         'final': proxyTag,
       },

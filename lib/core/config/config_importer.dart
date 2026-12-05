@@ -47,29 +47,120 @@ class ConfigImportResult {
   final List<String> notes;
 }
 
-/// DNS 规则里 [DnsRule] 能表达的全部字段。
+/// DNS 规则里 [DnsRule] 能表达的全部字段（匹配项 + 动作参数）。
+///
+/// 不在集合里的键（例如逻辑规则的 `type`、`interface_address`）会让整条
+/// 规则进入 `unsupportedDnsRules`，运行时原样保留。
 const Set<String> _dnsRuleKeys = {
+  // 域名
+  'domain',
   'domain_suffix',
   'domain_keyword',
-  'rule_set',
-  'clash_mode',
+  'domain_regex',
+  // 查询与协议
+  'query_type',
+  'ip_version',
+  'network',
+  'protocol',
+  // 来源 / 目标 IP 与端口
+  'source_ip_cidr',
+  'ip_cidr',
+  'source_ip_is_private',
   'ip_is_private',
+  'ip_accept_any',
+  'source_port',
+  'port',
+  'source_port_range',
+  'port_range',
+  // 入站、进程与环境
+  'inbound',
+  'process_name',
+  'process_path',
+  'process_path_regex',
+  'package_name',
+  'auth_user',
+  'network_type',
+  'network_is_expensive',
+  'network_is_constrained',
+  'wifi_ssid',
+  'wifi_bssid',
+  // 其他匹配
+  'clash_mode',
+  'rule_set',
+  'rule_set_ip_cidr_match_source',
+  'invert',
+  // 动作
   'server',
   'action',
+  'strategy',
+  'disable_cache',
+  'disable_optimistic_cache',
+  'rewrite_ttl',
+  'client_subnet',
+  'method',
+  'no_drop',
+  'rcode',
+  'answer',
 };
 
-/// 路由规则里 [RouteRule] 能表达的全部字段。
+/// 路由规则里 [RouteRule] 能表达的全部字段（匹配项 + 7 种动作参数）。
 const Set<String> _routeRuleKeys = {
+  // 域名
+  'domain',
   'domain_suffix',
   'domain_keyword',
+  'domain_regex',
+  // IP 与端口
+  'ip_version',
   'ip_cidr',
-  'geoip',
-  'inbound',
-  'clash_mode',
+  'source_ip_cidr',
   'ip_is_private',
+  'source_ip_is_private',
+  'ip_accept_any',
+  'port',
+  'source_port',
+  'port_range',
+  'source_port_range',
+  // 网络 / 协议 / 入站
+  'network',
+  'protocol',
+  'inbound',
+  'client',
+  'auth_user',
+  // 进程与环境
+  'process_name',
+  'process_path',
+  'process_path_regex',
+  'package_name',
+  'network_type',
+  'network_is_expensive',
+  'network_is_constrained',
+  'wifi_ssid',
+  'wifi_bssid',
+  'clash_mode',
+  'rule_set',
+  'rule_set_ip_cidr_match_source',
+  'invert',
+  'geoip',
+  // 动作
   'action',
   'outbound',
-  'protocol',
+  'override_address',
+  'override_port',
+  'udp_disable_domain_unmapping',
+  'udp_connect',
+  'udp_timeout',
+  'tls_fragment',
+  'tls_record_fragment',
+  'method',
+  'no_drop',
+  'sniffer',
+  'timeout',
+  'server',
+  'strategy',
+  'disable_cache',
+  'rewrite_ttl',
+  'client_subnet',
 };
 
 /// 从 [config] 推导 DNS / 路由设置，以 [base] 为底（其余字段保持不变）。
@@ -265,13 +356,6 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
           oldDirect == AppSettings.defaultDnsDirectServerTag &&
           oldLocal == AppSettings.defaultDnsLocalServerTag;
 
-  String mapDnsServer(String tag) {
-    if (tag == oldDirect) return AppSettings.defaultDnsDirectServerTag;
-    if (tag == oldRemote) return AppSettings.defaultDnsRemoteServerTag;
-    if (tag == oldLocal) return AppSettings.defaultDnsLocalServerTag;
-    return tag;
-  }
-
   // 自定义服务器会被原样带进精简配置（buildGeneratedDnsBlock 会输出它们），
   // 因此它们的 tag 在生成配置里同样真实存在。
   final customServerTags = <String>{
@@ -285,11 +369,34 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
     ...customServerTags,
   };
 
+  // 生成配置只含三个约定 DNS 服务器、自定义 DNS 服务器与 proxy / direct 两个出口。
+  // 任何其他 tag（上一份配置的 dns-hk、app-streaming、final 等）在这里都会悬空，
+  // 必须一并复位，而不只是映射角色 tag。
+  String mapDnsServer(String tag) {
+    if (tag == oldDirect || tag == AppSettings.defaultDnsDirectServerTag) {
+      return AppSettings.defaultDnsDirectServerTag;
+    }
+    if (tag == oldLocal || tag == AppSettings.defaultDnsLocalServerTag) {
+      return AppSettings.defaultDnsLocalServerTag;
+    }
+    if (tag == oldRemote || tag == AppSettings.defaultDnsRemoteServerTag) {
+      return AppSettings.defaultDnsRemoteServerTag;
+    }
+    if (customServerTags.contains(tag)) {
+      return tag;
+    }
+    return AppSettings.defaultDnsRemoteServerTag;
+  }
+
   /// 解析器 tag：只保留生成配置里真实存在的服务器，其余清空。
   String safeResolver(String tag) {
-    if (tag.trim().isEmpty) return '';
-    final mapped = mapDnsServer(tag);
-    return safeDnsTags.contains(mapped) ? mapped : '';
+    final trimmed = tag.trim();
+    if (trimmed.isEmpty) return '';
+    if (safeDnsTags.contains(trimmed)) return trimmed;
+    if (trimmed == oldDirect) return AppSettings.defaultDnsDirectServerTag;
+    if (trimmed == oldRemote) return AppSettings.defaultDnsRemoteServerTag;
+    if (trimmed == oldLocal) return AppSettings.defaultDnsLocalServerTag;
+    return '';
   }
 
   /// 拨号出站 tag：生成配置里只有 proxy / direct；direct 是空出站，
@@ -304,6 +411,11 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
     if (mapped == AppSettings.defaultRouteProxyOutboundTag) return mapped;
     if (mapped == logicalDirectTag) return mapped;
     return '';
+  }
+
+  String mapRouteOutbound(String tag) {
+    if (tag == oldDirect || tag == logicalDirectTag) return logicalDirectTag;
+    return logicalProxyTag;
   }
 
   var customChanged = false;
@@ -334,20 +446,41 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
     final value when safeDnsTags.contains(value) => value,
     _ => AppSettings.defaultDnsRemoteServerTag,
   };
-  final routeFinal = switch (settings.routeFinal) {
-    final value
-        when value == logicalProxyTag ||
-            value == logicalDirectTag ||
-            value == oldProxy =>
-      value == oldProxy ? logicalProxyTag : value,
-    _ => logicalProxyTag,
-  };
+  final routeFinal = settings.routeFinal == oldDirect ||
+          settings.routeFinal == logicalDirectTag
+      ? logicalDirectTag
+      : logicalProxyTag;
   final defaultDomainResolver =
       safeResolver(settings.routeDefaultDomainResolver);
+
+  final dnsRules = [
+    for (final rule in settings.dnsRules)
+      rule.server.isEmpty || mapDnsServer(rule.server) == rule.server
+          ? rule
+          : rule.copyWith(server: mapDnsServer(rule.server)),
+  ];
+  final dnsRulesChanged = [
+    for (var i = 0; i < dnsRules.length; i++)
+      dnsRules[i].server != settings.dnsRules[i].server,
+  ].any((changed) => changed);
+
+  final routeRules = [
+    for (final rule in settings.routeRules)
+      rule.outbound == null ||
+              mapRouteOutbound(rule.outbound!) == rule.outbound
+          ? rule
+          : rule.copyWith(outbound: mapRouteOutbound(rule.outbound!)),
+  ];
+  final routeRulesChanged = [
+    for (var i = 0; i < routeRules.length; i++)
+      routeRules[i].outbound != settings.routeRules[i].outbound,
+  ].any((changed) => changed);
 
   if (tagsUnchanged &&
       !customChanged &&
       !ruleSetsChanged &&
+      !dnsRulesChanged &&
+      !routeRulesChanged &&
       dnsFinal == settings.dnsFinal &&
       routeFinal == settings.routeFinal &&
       defaultDomainResolver == settings.routeDefaultDomainResolver) {
@@ -364,12 +497,8 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
     routeDefaultDomainResolver: defaultDomainResolver,
     customDnsServers: customDnsServers,
     routeRuleSets: routeRuleSets,
-    dnsRules: [
-      for (final rule in settings.dnsRules)
-        mapDnsServer(rule.server) == rule.server
-            ? rule
-            : rule.copyWith(server: mapDnsServer(rule.server)),
-    ],
+    dnsRules: dnsRules,
+    routeRules: routeRules,
   );
 }
 
@@ -499,6 +628,27 @@ String? dnsServerAddressForTag(Map<String, dynamic> config, String tag) {
   return null;
 }
 
+/// 解析 DNS 规则的官方动作名；未知动作返回 null（交给 unsupported）。
+DnsRuleAction? _parseDnsAction(String? id) {
+  if (id == null) return DnsRuleAction.route;
+  return switch (id) {
+    'route' => DnsRuleAction.route,
+    'route-options' => DnsRuleAction.routeOptions,
+    'reject' => DnsRuleAction.reject,
+    'predefined' => DnsRuleAction.predefined,
+    'evaluate' => DnsRuleAction.evaluate,
+    'respond' => DnsRuleAction.respond,
+    _ => null,
+  };
+}
+
+bool _hasDnsRouteOptions(Map<String, dynamic> raw) =>
+    _nonEmptyString(raw['strategy']) != null ||
+    raw['disable_cache'] == true ||
+    raw['disable_optimistic_cache'] == true ||
+    _intOrNull(raw['rewrite_ttl']) != null ||
+    _nonEmptyString(raw['client_subnet']) != null;
+
 List<DnsRule> _importDnsRules(
   List<Map<String, dynamic>> rawRules, {
   required String directTag,
@@ -513,10 +663,19 @@ List<DnsRule> _importDnsRules(
     {'clash_mode': 'direct', 'server': directTag},
     if (hasNodes) {'clash_mode': 'global', 'server': remoteTag},
   ];
-  final builtin = <String, DnsRule>{
-    for (final rule in DnsRouteDefaults.defaultDnsRules)
-      canonicalJson(buildDnsRules([rule]).first): rule,
+  // 规则里引用到的 rule_set tag：比对内置规则时传入，避免把 rule_set 当
+  // 悬空引用剔除后误判成内置规则。
+  final referencedRuleSets = <String>{
+    for (final raw in rawRules) ..._stringList(raw['rule_set']),
   };
+  final builtin = <String, DnsRule>{};
+  for (final rule in DnsRouteDefaults.defaultDnsRules) {
+    final built = buildDnsRules(
+      [rule],
+      knownRuleSetTags: referencedRuleSets,
+    );
+    if (built.isNotEmpty) builtin[canonicalJson(built.first)] = rule;
+  }
 
   final out = <DnsRule>[];
   final emittedBuiltinIds = <String>{};
@@ -534,34 +693,79 @@ List<DnsRule> _importDnsRules(
       unsupported.add(raw);
       continue;
     }
-    final action = raw['action'];
-    if (action != null && action != 'route' && action != 'reject') {
+    final action = _parseDnsAction(raw['action'] as String?);
+    if (action == null) {
       unsupported.add(raw);
       continue;
     }
     final server = _nonEmptyString(raw['server']);
-    if (server == null && action != 'reject') {
+    // route / evaluate 必须指向真实服务器；reject / predefined / respond /
+    // route-options 不需要 server。
+    if ((action == DnsRuleAction.route ||
+            action == DnsRuleAction.evaluate) &&
+        server == null) {
       unsupported.add(raw);
       continue;
     }
+    if (action == DnsRuleAction.routeOptions && !_hasDnsRouteOptions(raw)) {
+      // 空 route-options 会被内核拒绝（empty route option action）。
+      unsupported.add(raw);
+      continue;
+    }
+
     final rule = DnsRule(
       id: 'import-dns-${out.length + 1}',
       name: _dnsRuleName(raw, out.length + 1),
+      domains: _stringList(raw['domain']),
       domainSuffixes: _stringList(raw['domain_suffix']),
       domainKeywords: _stringList(raw['domain_keyword']),
-      geosite: _stringList(raw['rule_set']),
-      server: server ?? '',
-      action: switch (action) {
-        'route' => DnsRuleAction.route,
-        'reject' => DnsRuleAction.reject,
-        _ => DnsRuleAction.routeServer,
-      },
-      clashMode: _nonEmptyString(raw['clash_mode']),
+      domainRegexes: _stringList(raw['domain_regex']),
+      ruleSets: _stringList(raw['rule_set']),
+      queryTypes: _stringList(raw['query_type']),
+      ipVersion: raw['ip_version']?.toString(),
+      networks: _stringList(raw['network']),
+      protocols: _stringList(raw['protocol']),
+      sourceIpCidrs: _stringList(raw['source_ip_cidr']),
+      ipCidrs: _stringList(raw['ip_cidr']),
+      sourceIpIsPrivate: raw['source_ip_is_private'] == true,
       ipIsPrivate: raw['ip_is_private'] == true,
+      ipAcceptAny: raw['ip_accept_any'] == true,
+      sourcePorts: _intList(raw['source_port']),
+      ports: _intList(raw['port']),
+      sourcePortRanges: _stringList(raw['source_port_range']),
+      portRanges: _stringList(raw['port_range']),
+      inboundTags: _stringList(raw['inbound']),
+      processName: _nonEmptyString(raw['process_name']),
+      processPath: _nonEmptyString(raw['process_path']),
+      processPathRegex: _nonEmptyString(raw['process_path_regex']),
+      packageName: _nonEmptyString(raw['package_name']),
+      authUser: _nonEmptyString(raw['auth_user']),
+      networkTypes: _stringList(raw['network_type']),
+      networkIsExpensive: raw['network_is_expensive'] == true,
+      networkIsConstrained: raw['network_is_constrained'] == true,
+      wifiSsid: _nonEmptyString(raw['wifi_ssid']),
+      wifiBssid: _nonEmptyString(raw['wifi_bssid']),
+      ruleSetIpCidrMatchSource: raw['rule_set_ip_cidr_match_source'] == true,
+      invert: raw['invert'] == true,
+      clashMode: _nonEmptyString(raw['clash_mode']),
+      server: server ?? '',
+      action: action,
+      strategy: _nonEmptyString(raw['strategy']),
+      disableCache: raw['disable_cache'] == true,
+      disableOptimisticCache: raw['disable_optimistic_cache'] == true,
+      rewriteTtl: _intOrNull(raw['rewrite_ttl']),
+      clientSubnet: _nonEmptyString(raw['client_subnet']),
+      rejectMethod: _nonEmptyString(raw['method']),
+      rejectNoDrop: raw['no_drop'] == true,
+      predefinedRcode: _nonEmptyString(raw['rcode']),
+      predefinedAnswers: _stringList(raw['answer']),
     );
-    // geosite 不再进入配置；只有 geosite 的规则构建结果为空，比对时按
+    // 只有 rule_set 的规则构建结果为空（默认不输出 rule_set），比对时按
     // 「不匹配任何内置规则」处理。
-    final built = buildDnsRules([rule]);
+    final built = buildDnsRules(
+      [rule],
+      knownRuleSetTags: referencedRuleSets,
+    );
     final builtinRule =
         built.isEmpty ? null : builtin[canonicalJson(built.first)];
     if (builtinRule != null) {
@@ -586,6 +790,47 @@ String _dnsRuleName(Map<String, dynamic> raw, int index) {
 // ---------------------------------------------------------------------------
 // Route
 // ---------------------------------------------------------------------------
+
+/// 解析路由规则的官方动作名；未知动作返回 null（交给 unsupported）。
+RouteRuleAction? _parseRouteAction(String? id) {
+  if (id == null) return RouteRuleAction.route;
+  return switch (id) {
+    'route' => RouteRuleAction.route,
+    'route-options' => RouteRuleAction.routeOptions,
+    'bypass' => RouteRuleAction.bypass,
+    'reject' => RouteRuleAction.reject,
+    'hijack-dns' => RouteRuleAction.hijackDns,
+    'sniff' => RouteRuleAction.sniff,
+    'resolve' => RouteRuleAction.resolve,
+    _ => null,
+  };
+}
+
+bool _hasRouteRouteOptions(Map<String, dynamic> raw) =>
+    _nonEmptyString(raw['override_address']) != null ||
+    _intOrNull(raw['override_port']) != null;
+
+bool _hasRouteOptionsAction(Map<String, dynamic> raw) =>
+    _hasRouteRouteOptions(raw) ||
+    raw['udp_disable_domain_unmapping'] == true ||
+    raw['udp_connect'] == true ||
+    _nonEmptyString(raw['udp_timeout']) != null ||
+    raw['tls_fragment'] == true ||
+    raw['tls_record_fragment'] == true;
+
+/// 把配置里的真实出站 tag 归一成 GUI 的逻辑名（proxy / direct）。
+String _logicalOutbound(
+  String tag,
+  Map<String, String> outboundTypes,
+  String? directTag,
+  String? proxyTag,
+) {
+  if (tag == directTag || outboundTypes[tag] == 'direct') {
+    return logicalDirectTag;
+  }
+  if (tag == proxyTag) return logicalProxyTag;
+  return tag;
+}
 
 List<RouteRule> _importRouteRules(
   List<Map<String, dynamic>> rawRules, {
@@ -639,72 +884,114 @@ List<RouteRule> _importRouteRules(
       unsupported.add(raw);
       continue;
     }
-    final action = raw['action'] as String?;
-    if (action != null &&
-        action != 'sniff' &&
-        action != 'hijack-dns' &&
-        action != 'reject' &&
-        action != 'route') {
-      unsupported.add(raw);
-      continue;
-    }
-
-    // sniff / hijack-dns 是动作规则，RouteRule 不支持同时携带匹配条件。
-    if (action == 'sniff' || action == 'hijack-dns') {
-      if (raw.keys.any((key) => key != 'action' && key != 'protocol')) {
-        unsupported.add(raw);
-        continue;
-      }
-      out.add(
-        RouteRule(
-          id: 'import-route-${out.length + 1}',
-          name: action == 'sniff' ? '协议嗅探' : '劫持 DNS',
-          sniff: action == 'sniff',
-          hijackDns: action == 'hijack-dns',
-        ),
-      );
-      continue;
-    }
-
-    // 到这里 protocol 只可能是匹配条件（hijack-dns 已在上面处理），
-    // RouteRule 没有对应字段，交给 unsupported 原样保留。
-    if (raw.containsKey('protocol')) {
+    final action = _parseRouteAction(raw['action'] as String?);
+    if (action == null) {
       unsupported.add(raw);
       continue;
     }
 
     final outboundTag = _nonEmptyString(raw['outbound']);
-    if (action == null && outboundTag == null) {
-      unsupported.add(raw);
-      continue;
-    }
-    final RouteRuleAction routeAction;
-    if (action == 'reject') {
-      routeAction = RouteRuleAction.reject;
-    } else if (outboundTag == null) {
-      unsupported.add(raw);
-      continue;
-    } else if (outboundTypes[outboundTag] == 'direct' ||
-        outboundTag == logicalDirectTag) {
-      routeAction = RouteRuleAction.direct;
-    } else if (outboundTypes[outboundTag] == 'block' ||
-        outboundTypes[outboundTag] == 'reject') {
-      routeAction = RouteRuleAction.reject;
-    } else {
-      routeAction = RouteRuleAction.proxy;
+    // 旧配置里可能用 block / reject 出站表达「拒绝」，统一映射成 reject 动作。
+    final outboundIsReject = outboundTag != null &&
+        (outboundTypes[outboundTag] == 'block' ||
+            outboundTypes[outboundTag] == 'reject');
+
+    var routeAction = action;
+    String? logicalOutbound;
+    switch (action) {
+      case RouteRuleAction.route:
+        if (outboundTag == null) {
+          unsupported.add(raw);
+          continue;
+        }
+        if (outboundIsReject) {
+          routeAction = RouteRuleAction.reject;
+        } else {
+          logicalOutbound = _logicalOutbound(
+            outboundTag,
+            outboundTypes,
+            directTag,
+            proxyTag,
+          );
+        }
+      case RouteRuleAction.routeOptions:
+        if (!_hasRouteOptionsAction(raw)) {
+          // 空 route-options 会被内核拒绝（empty route option action）。
+          unsupported.add(raw);
+          continue;
+        }
+      case RouteRuleAction.bypass:
+        if (outboundTag != null) {
+          logicalOutbound = _logicalOutbound(
+            outboundTag,
+            outboundTypes,
+            directTag,
+            proxyTag,
+          );
+        }
+      case RouteRuleAction.reject:
+      case RouteRuleAction.hijackDns:
+      case RouteRuleAction.sniff:
+      case RouteRuleAction.resolve:
+        break;
     }
 
     final rule = RouteRule(
       id: 'import-route-${out.length + 1}',
       name: _routeRuleName(raw, out.length + 1),
+      domains: _stringList(raw['domain']),
       domainSuffixes: _stringList(raw['domain_suffix']),
       domainKeywords: _stringList(raw['domain_keyword']),
-      ipCidrs: _stringList(raw['ip_cidr']),
+      domainRegexes: _stringList(raw['domain_regex']),
       geoip: _stringList(raw['geoip']),
-      inboundTags: _stringList(raw['inbound']),
-      action: routeAction,
-      clashMode: _nonEmptyString(raw['clash_mode']),
+      ipVersion: raw['ip_version']?.toString(),
+      ipCidrs: _stringList(raw['ip_cidr']),
+      sourceIpCidrs: _stringList(raw['source_ip_cidr']),
       ipIsPrivate: raw['ip_is_private'] == true,
+      sourceIpIsPrivate: raw['source_ip_is_private'] == true,
+      ipAcceptAny: raw['ip_accept_any'] == true,
+      ports: _intList(raw['port']),
+      sourcePorts: _intList(raw['source_port']),
+      portRanges: _stringList(raw['port_range']),
+      sourcePortRanges: _stringList(raw['source_port_range']),
+      networks: _stringList(raw['network']),
+      protocols: _stringList(raw['protocol']),
+      inboundTags: _stringList(raw['inbound']),
+      client: _nonEmptyString(raw['client']),
+      authUser: _nonEmptyString(raw['auth_user']),
+      processName: _nonEmptyString(raw['process_name']),
+      processPath: _nonEmptyString(raw['process_path']),
+      processPathRegex: _nonEmptyString(raw['process_path_regex']),
+      packageName: _nonEmptyString(raw['package_name']),
+      networkTypes: _stringList(raw['network_type']),
+      networkIsExpensive: raw['network_is_expensive'] == true,
+      networkIsConstrained: raw['network_is_constrained'] == true,
+      wifiSsid: _nonEmptyString(raw['wifi_ssid']),
+      wifiBssid: _nonEmptyString(raw['wifi_bssid']),
+      clashMode: _nonEmptyString(raw['clash_mode']),
+      ruleSets: _stringList(raw['rule_set']),
+      ruleSetIpCidrMatchSource: raw['rule_set_ip_cidr_match_source'] == true,
+      invert: raw['invert'] == true,
+      action: routeAction,
+      outbound: logicalOutbound,
+      sniff: routeAction == RouteRuleAction.sniff,
+      hijackDns: routeAction == RouteRuleAction.hijackDns,
+      overrideAddress: _nonEmptyString(raw['override_address']),
+      overridePort: _intOrNull(raw['override_port']),
+      udpDisableDomainUnmapping: raw['udp_disable_domain_unmapping'] == true,
+      udpConnect: raw['udp_connect'] == true,
+      udpTimeout: _nonEmptyString(raw['udp_timeout']),
+      tlsFragment: raw['tls_fragment'] == true,
+      tlsRecordFragment: raw['tls_record_fragment'] == true,
+      rejectMethod: _nonEmptyString(raw['method']),
+      rejectNoDrop: raw['no_drop'] == true,
+      sniffers: _stringList(raw['sniffer']),
+      sniffTimeout: _nonEmptyString(raw['timeout']),
+      resolveServer: _nonEmptyString(raw['server']),
+      resolveStrategy: _nonEmptyString(raw['strategy']),
+      resolveDisableCache: raw['disable_cache'] == true,
+      resolveRewriteTtl: _intOrNull(raw['rewrite_ttl']),
+      resolveClientSubnet: _nonEmptyString(raw['client_subnet']),
     );
     // geoip 不再进入配置；只有 geoip 的规则构建结果为空，比对时用空串
     // 兜底（它不会匹配任何内置规则）。
@@ -742,9 +1029,35 @@ List<Map<String, dynamic>> _mapList(Object? value) {
   ];
 }
 
+/// sing-box 的 Listable 字段既接受数组也接受单个标量；统一按列表读取。
 List<String> _stringList(Object? value) {
-  if (value is! List) return const [];
-  return [for (final item in value) '$item'];
+  if (value is List) return [for (final item in value) '$item'];
+  if (value == null) return const [];
+  final text = '$value'.trim();
+  return text.isEmpty ? const [] : [text];
+}
+
+List<int> _intList(Object? value) {
+  if (value is List) {
+    final out = <int>[];
+    for (final item in value) {
+      if (item is num) {
+        out.add(item.toInt());
+      } else if (item is String) {
+        final parsed = int.tryParse(item.trim());
+        if (parsed != null) out.add(parsed);
+      }
+    }
+    return out;
+  }
+  final parsed = _intOrNull(value);
+  return parsed == null ? const [] : [parsed];
+}
+
+int? _intOrNull(Object? value) {
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
 }
 
 String? _nonEmptyString(Object? value) {

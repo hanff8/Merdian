@@ -165,7 +165,8 @@ void main() {
             id: 'custom-route',
             name: '自定义代理',
             domainSuffixes: ['only-this.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
         dnsRules: [
@@ -209,7 +210,8 @@ void main() {
             id: 'custom-route',
             name: '自定义代理',
             domainSuffixes: ['only-this.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
         dnsRules: [
@@ -291,7 +293,8 @@ void main() {
             id: 'custom-route',
             name: '自定义直连',
             domainSuffixes: ['direct-this.example'],
-            action: RouteRuleAction.direct,
+            action: RouteRuleAction.route,
+            outbound: 'direct',
           ),
         ],
       );
@@ -334,7 +337,8 @@ void main() {
             id: 'custom-route',
             name: '自定义代理',
             domainSuffixes: ['template.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
       );
@@ -405,7 +409,8 @@ void main() {
           id: 'custom-proxy',
           name: '自定义代理',
           domainSuffixes: ['custom.example'],
-          action: RouteRuleAction.proxy,
+          action: RouteRuleAction.route,
+            outbound: 'proxy',
         ),
       ],
       dnsRules: [
@@ -1029,7 +1034,8 @@ void main() {
             id: 'r',
             name: 'r',
             domainSuffixes: ['a.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
       );
@@ -1044,7 +1050,8 @@ void main() {
             id: 'r',
             name: 'r',
             domainSuffixes: ['a.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
       );
@@ -1209,13 +1216,15 @@ void main() {
             id: 'to-direct',
             name: '直连规则',
             domainSuffixes: ['direct.example'],
-            action: RouteRuleAction.direct,
+            action: RouteRuleAction.route,
+            outbound: 'direct',
           ),
           RouteRule(
             id: 'to-proxy',
             name: '代理规则',
             domainSuffixes: ['proxy.example'],
-            action: RouteRuleAction.proxy,
+            action: RouteRuleAction.route,
+            outbound: 'proxy',
           ),
         ],
         dnsRules: [
@@ -1320,7 +1329,8 @@ void main() {
             id: 'geoip-only',
             name: 'geoip',
             geoip: ['cn'],
-            action: RouteRuleAction.direct,
+            action: RouteRuleAction.route,
+            outbound: 'direct',
           ),
         ],
       );

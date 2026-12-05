@@ -4,9 +4,11 @@ import '../../core/config/dns_route_builder.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/dns_rule_editor_dialog.dart';
 import '../widgets/dns_settings_panel.dart';
 import '../widgets/merdian_components.dart';
 import '../widgets/route_config_editor.dart';
+import '../widgets/route_rule_editor_dialog.dart';
 import '../widgets/route_strategy_panel.dart';
 
 /// DNS 与路由的集中配置页。
@@ -41,22 +43,6 @@ class _RoutingScreenState extends State<RoutingScreen>
 
   /// 精简合成里「直连」出站的固定 tag；导入配置里的直连出站也统一映射成它。
   static const String _directOutboundTag = 'direct';
-
-  /// DNS 规则对话框暴露的动作。
-  ///
-  /// `route` / `direct` 在 sing-box 1.12+ 里没有独立语义，`reject` 之外一律
-  /// 归到「指定服务器」，所以界面只留这两条。
-  static const List<DnsRuleAction> _dnsDialogActions = [
-    DnsRuleAction.routeServer,
-    DnsRuleAction.reject,
-  ];
-
-  /// 路由规则对话框暴露的动作（`block` 与 `reject` 等价，不再单独暴露）。
-  static const List<RouteRuleAction> _routeDialogActions = [
-    RouteRuleAction.proxy,
-    RouteRuleAction.direct,
-    RouteRuleAction.reject,
-  ];
 
   late final TabController _tabController;
 
@@ -99,9 +85,6 @@ class _RoutingScreenState extends State<RoutingScreen>
       initial: DnsRule(
         id: 'dns-${DateTime.now().millisecondsSinceEpoch}',
         name: '',
-        domainSuffixes: const [],
-        domainKeywords: const [],
-        geosite: const [],
         server: _settings.dnsFinal,
         enabled: true,
       ),
@@ -165,12 +148,8 @@ class _RoutingScreenState extends State<RoutingScreen>
       initial: RouteRule(
         id: 'route-${DateTime.now().millisecondsSinceEpoch}',
         name: '',
-        domainSuffixes: const [],
-        domainKeywords: const [],
-        ipCidrs: const [],
-        geoip: const [],
-        inboundTags: const [],
-        action: RouteRuleAction.proxy,
+        action: RouteRuleAction.route,
+        outbound: 'proxy',
         enabled: true,
       ),
     );
@@ -354,22 +333,7 @@ class _RoutingScreenState extends State<RoutingScreen>
     );
   }
 
-  String _dnsRuleSummary(DnsRule r) {
-    final parts = <String>[];
-    if (r.domainSuffixes.isNotEmpty) {
-      parts.add('域名后缀 ${r.domainSuffixes.length}');
-    }
-    if (r.domainKeywords.isNotEmpty) {
-      parts.add('关键字 ${r.domainKeywords.length}');
-    }
-    if (r.geosite.isNotEmpty) {
-      parts.add('geosite ${r.geosite.join(", ")}');
-    }
-    if (r.ipIsPrivate) parts.add('私有 IP');
-    if (r.clashMode != null) parts.add('clash_mode=${r.clashMode}');
-    final criteria = parts.isEmpty ? '匹配全部' : parts.join(' · ');
-    return '$criteria → ${r.server}';
-  }
+  String _dnsRuleSummary(DnsRule r) => formatDnsRuleSummary(r);
 
   // ---------------------------------------------------------------------------
   // Tab 3: 路由策略
@@ -480,319 +444,72 @@ class _RoutingScreenState extends State<RoutingScreen>
     );
   }
 
-  String _routeRuleSummary(RouteRule r) {
-    final parts = <String>[];
-    if (r.sniff) parts.add('sniff 嗅探');
-    if (r.hijackDns) parts.add('hijack-dns');
-    if (r.ipIsPrivate) parts.add('私有 IP');
-    if (r.domainSuffixes.isNotEmpty) {
-      parts.add('后缀 ${r.domainSuffixes.length}');
-    }
-    if (r.domainKeywords.isNotEmpty) {
-      parts.add('关键字 ${r.domainKeywords.length}');
-    }
-    if (r.ipCidrs.isNotEmpty) parts.add('IP ${r.ipCidrs.length}');
-    if (r.geoip.isNotEmpty) parts.add('geoip ${r.geoip.join(", ")}');
-    if (r.inboundTags.isNotEmpty) {
-      parts.add('入口 ${r.inboundTags.join(", ")}');
-    }
-    if (r.clashMode != null) parts.add('clash_mode=${r.clashMode}');
-    final criteria = parts.isEmpty ? '匹配全部' : parts.join(' · ');
-    return '$criteria → ${_routeActionLabel(r.action)}';
+  String _routeRuleSummary(RouteRule r) => formatRouteRuleSummary(r);
+
+  // ---------------------------------------------------------------------------
+  // 规则编辑对话框
+  // ---------------------------------------------------------------------------
+
+  /// DNS server 候选：三个角色真实生效的 tag + 自定义 DNS 服务器 + 当前最终出口。
+  List<String> get _availableDnsServers {
+    final tags = <String>{
+      _settings.effectiveDnsRemoteServerTag,
+      _settings.effectiveDnsDirectServerTag,
+      _settings.effectiveDnsLocalServerTag,
+      for (final server in _settings.customDnsServers)
+        if (server.enabled && server.tag.trim().isNotEmpty) server.tag.trim(),
+      _settings.dnsFinal,
+    }..removeWhere((tag) => tag.trim().isEmpty);
+    return tags.toList(growable: false);
   }
 
-  /// 直接取枚举自带的 label，避免枚举增删时这里出现穷尽性编译错误。
-  String _routeActionLabel(RouteRuleAction a) => a.label;
-
-  // ---------------------------------------------------------------------------
-  // DNS 规则编辑对话框
-  // ---------------------------------------------------------------------------
+  /// 出站候选：逻辑出口 proxy / direct + 当前配置里真实的出站 tag。
+  List<String> get _availableOutbounds {
+    final tags = <String>{
+      'proxy',
+      _directOutboundTag,
+      _settings.effectiveRouteProxyOutboundTag,
+    };
+    for (final node in widget.controller.activeProfile?.nodes ?? const []) {
+      if (node.tag.isNotEmpty) tags.add(node.tag);
+    }
+    tags.removeWhere((tag) => tag.trim().isEmpty);
+    return tags.toList(growable: false);
+  }
 
   Future<DnsRule?> _showDnsRuleDialog({
     required String title,
     required DnsRule initial,
   }) {
-    final nameCtrl = TextEditingController(text: initial.name);
-    final suffixesCtrl =
-        TextEditingController(text: initial.domainSuffixes.join(', '));
-    final keywordsCtrl =
-        TextEditingController(text: initial.domainKeywords.join(', '));
-    final serverCtrl = TextEditingController(text: initial.server);
-    // 界面只暴露这两个动作：「指定服务器」与「拒绝解析」。
-    // 旧数据里可能出现 route / direct，它们的效果与「指定服务器」一致，
-    // 统一按 routeServer 展示，避免出现没有任何 chip 被选中的空态。
-    var action = _dnsDialogActions.contains(initial.action)
-        ? initial.action
-        : DnsRuleAction.routeServer;
-
+    final servers = <String>{
+      ..._availableDnsServers,
+      if (initial.server.trim().isNotEmpty) initial.server,
+    }.toList(growable: false);
     return showDialog<DnsRule>(
       context: context,
-      builder: (ctx) {
-        final mc = ctx.mc;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return AlertDialog(
-              title: Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: ctx.mc.inkPrimary,
-                ),
-              ),
-              content: SizedBox(
-                width: 440,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        controller: nameCtrl,
-                        decoration: const InputDecoration(labelText: '规则名称'),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: suffixesCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '域名后缀（逗号分隔）',
-                          hintText: '.cn, baidu.com',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: keywordsCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '域名关键字（逗号分隔）',
-                          hintText: 'google, youtube',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: serverCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '目标 DNS 出口',
-                          hintText: 'dns-remote / dns-direct / dns-local',
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        '动作',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: mc.inkPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final a in _dnsDialogActions)
-                            ChoiceChip(
-                              label: Text(
-                                a.label,
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                              selected: action == a,
-                              onSelected: (_) =>
-                                  setDialogState(() => action = a),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '留空的条件不参与匹配；全部留空表示匹配所有域名。',
-                        style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final rule = initial.copyWith(
-                      name: nameCtrl.text.trim(),
-                      domainSuffixes: _splitCsv(suffixesCtrl.text),
-                      domainKeywords: _splitCsv(keywordsCtrl.text),
-                      server: serverCtrl.text.trim().isEmpty
-                          ? initial.server
-                          : serverCtrl.text.trim(),
-                      action: action,
-                    );
-                    Navigator.of(ctx).pop(rule);
-                  },
-                  child: const Text('保存'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    ).whenComplete(() {
-      nameCtrl.dispose();
-      suffixesCtrl.dispose();
-      keywordsCtrl.dispose();
-      serverCtrl.dispose();
-    });
+      builder: (_) => DnsRuleEditorDialog(
+        title: title,
+        initial: initial,
+        availableServers: servers,
+        availableInbounds: const ['mixed-in', 'tun-in'],
+      ),
+    );
   }
-
-  // ---------------------------------------------------------------------------
-  // 路由规则编辑对话框
-  // ---------------------------------------------------------------------------
 
   Future<RouteRule?> _showRouteRuleDialog({
     required String title,
     required RouteRule initial,
   }) {
-    final nameCtrl = TextEditingController(text: initial.name);
-    final suffixesCtrl =
-        TextEditingController(text: initial.domainSuffixes.join(', '));
-    final keywordsCtrl =
-        TextEditingController(text: initial.domainKeywords.join(', '));
-    final ipCtrl = TextEditingController(text: initial.ipCidrs.join(', '));
-    final inboundCtrl = TextEditingController(text: initial.inboundTags.join(', '));
-    // 旧数据里的 block 与 reject 等价，统一按 reject 展示。
-    var action = _routeDialogActions.contains(initial.action)
-        ? initial.action
-        : RouteRuleAction.reject;
-
     return showDialog<RouteRule>(
       context: context,
-      builder: (ctx) {
-        final mc = ctx.mc;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            return AlertDialog(
-              title: Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: ctx.mc.inkPrimary,
-                ),
-              ),
-              content: SizedBox(
-                width: 460,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        controller: nameCtrl,
-                        decoration: const InputDecoration(labelText: '规则名称'),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: suffixesCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '域名后缀（逗号分隔）',
-                          hintText: '.cn, qq.com',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: keywordsCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '域名关键字（逗号分隔）',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: ipCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'IP CIDR（逗号分隔）',
-                          hintText: '10.0.0.0/8, 192.168.0.0/16',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
-                        controller: inboundCtrl,
-                        decoration: const InputDecoration(
-                          labelText: '入站标签（逗号分隔，可选）',
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        '动作',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: mc.inkPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final a in _routeDialogActions)
-                            ChoiceChip(
-                              label: Text(
-                                _routeActionLabel(a),
-                                style: const TextStyle(fontSize: 13),
-                              ),
-                              selected: action == a,
-                              onSelected: (_) =>
-                                  setDialogState(() => action = a),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '留空的条件不参与匹配；全部留空表示匹配所有流量。',
-                        style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('取消'),
-                ),
-                FilledButton(
-                  onPressed: () {
-                    final rule = initial.copyWith(
-                      name: nameCtrl.text.trim(),
-                      domainSuffixes: _splitCsv(suffixesCtrl.text),
-                      domainKeywords: _splitCsv(keywordsCtrl.text),
-                      ipCidrs: _splitCsv(ipCtrl.text),
-                      inboundTags: _splitCsv(inboundCtrl.text),
-                      action: action,
-                    );
-                    Navigator.of(ctx).pop(rule);
-                  },
-                  child: const Text('保存'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    ).whenComplete(() {
-      nameCtrl.dispose();
-      suffixesCtrl.dispose();
-      keywordsCtrl.dispose();
-      ipCtrl.dispose();
-      inboundCtrl.dispose();
-    });
-  }
-
-  List<String> _splitCsv(String raw) {
-    return raw
-        .split(',')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList(growable: false);
+      builder: (_) => RouteRuleEditorDialog(
+        title: title,
+        initial: initial,
+        availableOutbounds: _availableOutbounds,
+        availableDnsServers: _availableDnsServers,
+        availableInbounds: const ['mixed-in', 'tun-in'],
+      ),
+    );
   }
 }
 

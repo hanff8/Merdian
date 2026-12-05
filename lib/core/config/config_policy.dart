@@ -45,8 +45,18 @@ List<RouteRule> effectiveRouteRules(AppSettings settings) {
 }
 
 /// 用户可编辑的 DNS 规则（已按绕过开关与启用状态过滤）。
-List<Map<String, dynamic>> userDnsRules(AppSettings settings) =>
-    buildDnsRules(effectiveDnsRules(settings));
+List<Map<String, dynamic>> userDnsRules(
+  AppSettings settings, {
+  Set<String> extraRuleSetTags = const <String>{},
+}) =>
+    buildDnsRules(
+      effectiveDnsRules(settings),
+      knownRuleSetTags: <String>{
+        for (final rs in settings.routeRuleSets)
+          if (rs.enabled && rs.tag.trim().isNotEmpty) rs.tag.trim(),
+        ...extraRuleSetTags,
+      },
+    );
 
 /// 用户可编辑的路由规则（已按绕过开关与启用状态过滤）。
 ///
