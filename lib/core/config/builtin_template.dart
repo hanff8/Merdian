@@ -4,6 +4,7 @@ import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
 import '../models/proxy_node.dart';
 import 'app_grouper.dart';
+import 'config_policy.dart';
 import 'node_grouper.dart';
 
 /// 内置模板生成器。
@@ -146,93 +147,59 @@ class BuiltinTemplate {
     outbounds.add({'type': 'direct', 'tag': 'direct'});
 
     // ---- inbounds -------------------------------------------------------
-    final inbounds = <Map<String, dynamic>>[
-      {
-        'type': 'mixed',
-        'tag': 'mixed-in',
-        'listen': settings.allowLan ? '0.0.0.0' : '127.0.0.1',
-        'listen_port': settings.mixedPort,
-      },
-      if (settings.tunEnabled) _tunInbound(settings),
-    ];
+    // 与精简合成共用同一份入站定义，设置改动在两种模式下表现一致。
+    final inbounds = buildAppInbounds(settings);
 
     // ---- DNS ------------------------------------------------------------
+    // 与精简合成共用 DNS server 构造：国内 UDP 直连、国外 DoH 走代理。
+    // DoH 的 SNI 处理见 config_policy.buildDnsServer。
     final dnsServers = <Map<String, dynamic>>[
-      // 国内：明文 UDP 走直连，避免 TLS 握手被墙
-      {
-        'type': 'udp',
-        'tag': 'dns-cn',
-        'server': settings.directDns,
-        'detour': 'direct',
-      },
-      // 国外：DoH 走代理，防污染
-      //
-      // 注意 server_name 必须用域名而非 IP：用户常把 remoteDns 配成
-      // https://1.1.1.1/dns-query，若把 1.1.1.1 直接塞进 tls.server_name，
-      // 证书校验会因为 CN 不匹配而失败。裸 IP 一律回落到对应的标准域名。
+      buildDnsServer(
+        spec: settings.directDns,
+        tag: 'dns-direct',
+        detour: 'direct',
+      ),
       if (hasNodes)
-        {
-          'type': 'https',
-          'tag': 'dns-remote',
-          'server': _dohHost(settings.remoteDns),
-          'server_port': 443,
-          'path': _dohPath(settings.remoteDns),
-          'tls': {
-            'enabled': true,
-            'server_name': _dohServerName(settings.remoteDns),
-          },
-          'detour': 'proxy',
-          'domain_resolver': 'dns-cn',
-        },
+        buildDnsServer(
+          spec: settings.remoteDns,
+          tag: 'dns-remote',
+          detour: 'proxy',
+          domainResolver: 'dns-direct',
+        ),
       {'type': 'local', 'tag': 'dns-local'},
     ];
 
+    // 应用分组域名先于通用规则：保证解锁/原生 IP 判定走远程解析。
+    // 通用规则与「路由与 DNS」页中的结构化 dnsRules 完全同源。
     final dnsRules = <Map<String, dynamic>>[
-      // 本地/私有域名：系统解析，不出网
-      {
-        'domain_suffix': ['.local', '.lan', '.internal', '.home.arpa'],
-        'server': 'dns-local',
-      },
-      // 国内域名：走国内 DNS，直连解析
-      {
-        'domain_suffix': _chinaDomains,
-        'server': 'dns-cn',
-      },
-      // 应用分组域名：一律走远程 DNS，保证解锁/原生 IP 判定正确
       if (hasNodes)
         for (final app in apps)
           {
             'domain_suffix': app.domains,
             'server': 'dns-remote',
           },
-      // Clash 模式开关优先
-      {'clash_mode': 'direct', 'server': 'dns-cn'},
-      if (hasNodes) {'clash_mode': 'global', 'server': 'dns-remote'},
+      ...dnsRulePrelude(settings, hasNodes: hasNodes),
+      ...userDnsRules(settings),
     ];
 
     // ---- Route ----------------------------------------------------------
     final routeRules = <Map<String, dynamic>>[
-      {'action': 'sniff'},
-      {'protocol': 'dns', 'action': 'hijack-dns'},
-      // 私有地址直连
-      {'ip_is_private': true, 'outbound': 'direct'},
-      // Clash 模式
-      {'clash_mode': 'direct', 'outbound': 'direct'},
-      {'clash_mode': 'global', 'outbound': 'proxy'},
+      ...routeRulePrelude(settings, hasNodes: hasNodes),
       // 应用分组：域名命中即交给对应出站
       for (final app in apps)
         {
           'domain_suffix': app.domains,
           'outbound': 'app-${app.id}',
         },
-      // 国内域名与 IP 直连
-      {'domain_suffix': _chinaDomains, 'outbound': 'direct'},
-      {'ip_cidr': _chinaCidrs, 'outbound': 'direct'},
+      // 用户在「路由与 DNS」页编辑的结构化规则（默认含国内域名直连）。
+      ...userRouteRules(settings),
+      // 国内 CIDR 兜底：只在国内直连开启时加入。
+      if (settings.bypassLanAndChina)
+        {'ip_cidr': _chinaCidrs, 'outbound': 'direct'},
     ];
 
-    final dnsFinal = hasNodes ? 'dns-remote' : 'dns-cn';
-    final routeFinal =
-        settings.routingMode == RoutingMode.direct ? 'direct' : 'proxy';
+    final dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
+    final routeFinal = effectiveRouteFinal(settings);
 
     return {
       'log': {
@@ -251,16 +218,13 @@ class BuiltinTemplate {
       'outbounds': outbounds,
       'route': {
         'auto_detect_interface': settings.routeAutoDetectInterface,
-        'default_domain_resolver': 'dns-cn',
+        // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
+        if (settings.dnsEnabled) 'default_domain_resolver': 'dns-direct',
         'rules': routeRules,
         'final': routeFinal,
       },
       'experimental': {
-        'clash_api': {
-          'external_controller': settings.clashApiAddress,
-          'secret': settings.clashApiSecret,
-          'default_mode': settings.routingMode.apiValue,
-        },
+        'clash_api': clashApiSettings(settings),
         'cache_file': {
           'enabled': true,
           'path': 'cache.db',
@@ -268,97 +232,6 @@ class BuiltinTemplate {
       },
     };
   }
-
-  /// 从 DoH URL 里取主机名；传入裸 IP 时原样返回。
-  static String _dohHost(String spec) {
-    final trimmed = spec.trim();
-    if (trimmed.isEmpty) return '1.1.1.1';
-    if (!trimmed.contains('://')) return trimmed;
-    final uri = Uri.tryParse(trimmed);
-    return uri?.host.isNotEmpty == true ? uri!.host : '1.1.1.1';
-  }
-
-  /// DoH 的 TLS server_name。
-  ///
-  /// 用户可能填 `https://1.1.1.1/dns-query` 这种裸 IP 形式，但证书是签给
-  /// 域名的，server_name 传 IP 会校验失败。这里对已知公共 DNS 的 IP 做
-  /// 反查，其余情况若本就是域名则直接用。
-  static String _dohServerName(String spec) {
-    final host = _dohHost(spec);
-    const knownIps = <String, String>{
-      '1.1.1.1': 'cloudflare-dns.com',
-      '1.0.0.1': 'cloudflare-dns.com',
-      '8.8.8.8': 'dns.google',
-      '8.8.4.4': 'dns.google',
-      '9.9.9.9': 'dns.quad9.net',
-      '149.112.112.112': 'dns.quad9.net',
-      '208.67.222.222': 'doh.opendns.com',
-      '208.67.220.220': 'doh.opendns.com',
-      '223.5.5.5': 'dns.alidns.com',
-      '119.29.29.29': 'doh.pub',
-    };
-    final mapped = knownIps[host];
-    if (mapped != null) return mapped;
-    // 已经是域名就直接用；无法判断时退回 cloudflare 的标准域名
-    return _isIpv4(host) ? 'cloudflare-dns.com' : host;
-  }
-
-  static bool _isIpv4(String value) =>
-      RegExp(r'^[0-9]{1,3}([.][0-9]{1,3}){3}$').hasMatch(value);
-
-  /// 从 DoH URL 里取路径，默认 `/dns-query`。
-  static String _dohPath(String spec) {
-    final uri = Uri.tryParse(spec.trim());
-    if (uri == null || uri.path.isEmpty) return '/dns-query';
-    return uri.path;
-  }
-
-  static Map<String, dynamic> _tunInbound(AppSettings settings) => {
-        'type': 'tun',
-        'tag': 'tun-in',
-        'address': ['172.19.0.1/30', 'fdfe:dcba:9876::1/126'],
-        'mtu': settings.tunMtu,
-        'auto_route': true,
-        'strict_route': settings.tunStrictRoute,
-        'stack': settings.tunStack.value,
-      };
-
-  /// 常见国内域名。与 [DnsRouteDefaults.chinaDomainSuffixes] 同源思路，
-  /// 但这里只保留高频项，模板可读性优先。
-  static const List<String> _chinaDomains = [
-    '.cn',
-    'baidu.com',
-    'bdstatic.com',
-    'qq.com',
-    'tencent.com',
-    'weixin.qq.com',
-    'wechat.com',
-    'taobao.com',
-    'tmall.com',
-    'alipay.com',
-    'aliyun.com',
-    'alicdn.com',
-    'jd.com',
-    '163.com',
-    '126.net',
-    'bilibili.com',
-    'hdslb.com',
-    'douyin.com',
-    'bytedance.com',
-    'zhihu.com',
-    'weibo.com',
-    'sina.com.cn',
-    'xiaohongshu.com',
-    'meituan.com',
-    'dianping.com',
-    'pinduoduo.com',
-    'mi.com',
-    'xiaomi.com',
-    'huawei.com',
-    'csdn.net',
-    'gitee.com',
-    '12306.cn',
-  ];
 
   /// 国内主要 CIDR 段（用于兜底直连）。
   ///
