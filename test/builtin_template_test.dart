@@ -182,15 +182,16 @@ void main() {
       }
     });
 
-    test('顶层 proxy 覆盖所有分组入口', () {
+    test('顶层 proxy 只包含地区与节点入口，不包含应用分组', () {
       final m = _build();
       final proxy = (m['outbounds'] as List)
           .firstWhere((e) => e['tag'] == 'proxy') as Map<String, dynamic>;
       final members = (proxy['outbounds'] as List).cast<String>();
       expect(members, contains('auto'));
       expect(members, contains('region-hk'));
-      expect(members, contains('app-streaming'));
       expect(members, contains('direct'));
+      // app-* 会切到 proxy；proxy 再包含 app-* 就会形成策略回环。
+      expect(members.where((t) => t.startsWith('app-')), isEmpty);
     });
 
     test('DNS 国内外分离', () {
