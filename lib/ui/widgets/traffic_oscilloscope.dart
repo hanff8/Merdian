@@ -89,8 +89,8 @@ class TrafficOscilloscope extends StatelessWidget {
           MerdianSectionHeader(
             icon: Icons.show_chart_rounded,
             iconColor: mc.accent,
-            title: '实时吞吐示波器',
-            badge: const MerdianPill(text: '60s 采样窗口'),
+            title: '实时流量',
+            badge: const MerdianPill(text: '最近 60 秒'),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
