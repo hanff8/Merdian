@@ -11,6 +11,7 @@ import 'package:merdian/core/config/outbound_graph.dart';
 import 'package:merdian/core/config/subscribe_template.dart';
 import 'package:merdian/core/engine/ffi_engine.dart';
 import 'package:merdian/core/models/app_settings.dart';
+import 'package:merdian/core/models/dns_route_options.dart';
 import 'package:merdian/core/models/profile_entry.dart';
 import 'package:merdian/core/models/proxy_node.dart';
 
@@ -1338,6 +1339,93 @@ void main() {
       for (final rule in _rules(cfg)) {
         expect(rule.containsKey('geoip'), isFalse);
       }
+
+      if (!await startAndStop(jsonEncode(cfg))) {
+        markTestSkipped('本地没有 boxcore，跳过真实内核校验');
+      }
+    }, timeout: const Timeout(Duration(seconds: 120)));
+
+    test('自定义 DNS 服务器与扩展 route 字段能通过真实内核 start', () async {
+      // 本地规则集需要一个真实存在的文件：内核 start 时会加载它。
+      final ruleSetFile =
+          File('${workDir().path}${Platform.pathSeparator}custom-rule-set.json');
+      ruleSetFile.writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'rules': [
+            {
+              'domain_suffix': ['ruleset.example'],
+            },
+          ],
+        }),
+      );
+
+      final settings = AppSettings(
+        mixedPort: mixedPort,
+        clashApiPort: clashApiPort,
+        customDnsServers: const [
+          // https + 已知 IP：SNI 必须推断成证书域名，否则 TLS 校验失败。
+          CustomDnsServer(
+            id: 'c1',
+            tag: 'dns-google',
+            type: CustomDnsServerType.https,
+            server: '8.8.8.8',
+            domainResolver: 'dns-direct',
+          ),
+          // detour 指向空 direct 出站：必须被省略，否则 start 报
+          // `detour to an empty direct outbound makes no sense`。
+          CustomDnsServer(
+            id: 'c2',
+            tag: 'dns-plain',
+            server: '9.9.9.9',
+            detour: 'direct',
+          ),
+        ],
+        dnsFinal: 'dns-google',
+        routeDefaultDomainResolver: 'dns-google',
+        // default_interface 与 default_network_strategy 互斥，这里不设网卡。
+        routeDefaultNetworkStrategy: 'fallback',
+        routeDefaultNetworkType: const ['wifi', 'cellular'],
+        routeDefaultFallbackNetworkType: const ['ethernet', 'other'],
+        routeDefaultFallbackDelay: '300ms',
+        routeRuleSets: [
+          RouteRuleSetEntry(
+            id: 'r1',
+            tag: 'local-rules',
+            type: RouteRuleSetType.local,
+            format: RouteRuleSetFormat.source,
+            path: ruleSetFile.path,
+          ),
+        ],
+      );
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(profile: _profile(), settings: settings),
+      );
+
+      final dns = cfg['dns'] as Map;
+      expect(
+        (dns['servers'] as List).map((s) => s['tag']),
+        ['dns-direct', 'dns-remote', 'dns-local', 'dns-google', 'dns-plain'],
+      );
+      expect(dns['final'], 'dns-google');
+      final custom = (dns['servers'] as List)
+          .cast<Map>()
+          .firstWhere((s) => s['tag'] == 'dns-google');
+      // typed server 不允许 strategy；SNI 必须是域名。
+      expect(custom.containsKey('strategy'), isFalse);
+      expect((custom['tls'] as Map)['server_name'], 'dns.google');
+      final plain = (dns['servers'] as List)
+          .cast<Map>()
+          .firstWhere((s) => s['tag'] == 'dns-plain');
+      expect(plain.containsKey('detour'), isFalse);
+
+      final route = cfg['route'] as Map;
+      expect(route['default_domain_resolver'], 'dns-google');
+      expect(route['default_network_strategy'], 'fallback');
+      expect(route['default_network_type'], ['wifi', 'cellular']);
+      expect(route['default_fallback_network_type'], ['ethernet', 'other']);
+      expect(route['default_fallback_delay'], '300ms');
+      expect((route['rule_set'] as List).single['tag'], 'local-rules');
 
       if (!await startAndStop(jsonEncode(cfg))) {
         markTestSkipped('本地没有 boxcore，跳过真实内核校验');

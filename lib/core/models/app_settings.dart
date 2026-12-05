@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show TargetPlatform;
 
 import '../config/dns_route_builder.dart';
+import 'dns_route_options.dart';
 
 enum RoutingMode {
   rule('rule', '规则分流', '国内与局域网直连，海外流量走选中策略'),
@@ -86,6 +87,17 @@ class AppSettings {
     List<DnsRule>? dnsRules,
     this.routeFinal = 'proxy',
     this.routeAutoDetectInterface = true,
+    this.routeFindProcess = false,
+    this.routeOverrideAndroidVpn = false,
+    this.routeDefaultInterface = '',
+    this.routeDefaultMark = 0,
+    this.routeDefaultDomainResolver = '',
+    this.routeDefaultNetworkStrategy = '',
+    this.routeDefaultNetworkType = const [],
+    this.routeDefaultFallbackNetworkType = const [],
+    this.routeDefaultFallbackDelay = '',
+    List<CustomDnsServer>? customDnsServers,
+    List<RouteRuleSetEntry>? routeRuleSets,
     this.overrideProfileDnsRoute = false,
     this.routeProxyOutboundTag = defaultRouteProxyOutboundTag,
     this.dnsRemoteServerTag = defaultDnsRemoteServerTag,
@@ -99,7 +111,9 @@ class AppSettings {
     this.substoreNodeBinary = '',
     this.coreRepo = '',
   })  : dnsRules = dnsRules ?? DnsRouteDefaults.defaultDnsRules,
-        routeRules = routeRules ?? DnsRouteDefaults.defaultRouteRules;
+        routeRules = routeRules ?? DnsRouteDefaults.defaultRouteRules,
+        customDnsServers = customDnsServers ?? const [],
+        routeRuleSets = routeRuleSets ?? const [];
 
   final int mixedPort;
   final int clashApiPort;
@@ -131,6 +145,41 @@ class AppSettings {
   // 路由设置
   final String routeFinal; // 默认 'proxy'
   final bool routeAutoDetectInterface; // 默认 true
+
+  /// 进程匹配：开启后按进程名 / 路径 / Android 包名分流生效。
+  final bool routeFindProcess;
+
+  /// Android 上覆盖 VPN 的 `override_android_vpn`。
+  final bool routeOverrideAndroidVpn;
+
+  /// 默认出口网卡，空表示不写 `route.default_interface`。
+  final String routeDefaultInterface;
+
+  /// 默认路由标记，`0` 表示不写 `route.default_mark`。
+  final int routeDefaultMark;
+
+  /// `route.default_domain_resolver` 的服务器 tag。
+  ///
+  /// 空或指向不存在的服务器时回退到直连 DNS 服务器；DNS 关闭时不输出。
+  final String routeDefaultDomainResolver;
+
+  /// 多网络策略：`default` / `hybrid` / `fallback`，空表示不写。
+  final String routeDefaultNetworkStrategy;
+
+  /// 多网络策略使用的网络类型（wifi / cellular / ethernet / other）。
+  final List<String> routeDefaultNetworkType;
+
+  /// 多网络回退时使用的网络类型。
+  final List<String> routeDefaultFallbackNetworkType;
+
+  /// 多网络回退延迟，例如 `300ms`。
+  final String routeDefaultFallbackDelay;
+
+  /// 用户自定义的 DNS 服务器（追加在内置三项之后）。
+  final List<CustomDnsServer> customDnsServers;
+
+  /// 用户自定义的路由规则集（`route.rule_set`）。
+  final List<RouteRuleSetEntry> routeRuleSets;
 
   /// 是否用「路由与 DNS」页的设置整体替换导入配置自带的 DNS 与路由规则。
   ///
@@ -244,6 +293,17 @@ class AppSettings {
     List<DnsRule>? dnsRules,
     String? routeFinal,
     bool? routeAutoDetectInterface,
+    bool? routeFindProcess,
+    bool? routeOverrideAndroidVpn,
+    String? routeDefaultInterface,
+    int? routeDefaultMark,
+    String? routeDefaultDomainResolver,
+    String? routeDefaultNetworkStrategy,
+    List<String>? routeDefaultNetworkType,
+    List<String>? routeDefaultFallbackNetworkType,
+    String? routeDefaultFallbackDelay,
+    List<CustomDnsServer>? customDnsServers,
+    List<RouteRuleSetEntry>? routeRuleSets,
     bool? overrideProfileDnsRoute,
     String? routeProxyOutboundTag,
     String? dnsRemoteServerTag,
@@ -285,6 +345,24 @@ class AppSettings {
       routeFinal: routeFinal ?? this.routeFinal,
       routeAutoDetectInterface:
           routeAutoDetectInterface ?? this.routeAutoDetectInterface,
+      routeFindProcess: routeFindProcess ?? this.routeFindProcess,
+      routeOverrideAndroidVpn:
+          routeOverrideAndroidVpn ?? this.routeOverrideAndroidVpn,
+      routeDefaultInterface:
+          routeDefaultInterface ?? this.routeDefaultInterface,
+      routeDefaultMark: routeDefaultMark ?? this.routeDefaultMark,
+      routeDefaultDomainResolver:
+          routeDefaultDomainResolver ?? this.routeDefaultDomainResolver,
+      routeDefaultNetworkStrategy:
+          routeDefaultNetworkStrategy ?? this.routeDefaultNetworkStrategy,
+      routeDefaultNetworkType:
+          routeDefaultNetworkType ?? this.routeDefaultNetworkType,
+      routeDefaultFallbackNetworkType: routeDefaultFallbackNetworkType ??
+          this.routeDefaultFallbackNetworkType,
+      routeDefaultFallbackDelay:
+          routeDefaultFallbackDelay ?? this.routeDefaultFallbackDelay,
+      customDnsServers: customDnsServers ?? this.customDnsServers,
+      routeRuleSets: routeRuleSets ?? this.routeRuleSets,
       overrideProfileDnsRoute:
           overrideProfileDnsRoute ?? this.overrideProfileDnsRoute,
       routeProxyOutboundTag:
@@ -330,6 +408,17 @@ class AppSettings {
       'dnsRules': dnsRules.map((r) => r.toJson()).toList(),
       'routeFinal': routeFinal,
       'routeAutoDetectInterface': routeAutoDetectInterface,
+      'routeFindProcess': routeFindProcess,
+      'routeOverrideAndroidVpn': routeOverrideAndroidVpn,
+      'routeDefaultInterface': routeDefaultInterface,
+      'routeDefaultMark': routeDefaultMark,
+      'routeDefaultDomainResolver': routeDefaultDomainResolver,
+      'routeDefaultNetworkStrategy': routeDefaultNetworkStrategy,
+      'routeDefaultNetworkType': routeDefaultNetworkType,
+      'routeDefaultFallbackNetworkType': routeDefaultFallbackNetworkType,
+      'routeDefaultFallbackDelay': routeDefaultFallbackDelay,
+      'customDnsServers': customDnsServers.map((s) => s.toJson()).toList(),
+      'routeRuleSets': routeRuleSets.map((s) => s.toJson()).toList(),
       'overrideProfileDnsRoute': overrideProfileDnsRoute,
       'routeProxyOutboundTag': routeProxyOutboundTag,
       'dnsRemoteServerTag': dnsRemoteServerTag,
@@ -378,6 +467,23 @@ class AppSettings {
       routeFinal: (json['routeFinal'] as String?) ?? 'proxy',
       routeAutoDetectInterface:
           (json['routeAutoDetectInterface'] as bool?) ?? true,
+      routeFindProcess: (json['routeFindProcess'] as bool?) ?? false,
+      routeOverrideAndroidVpn:
+          (json['routeOverrideAndroidVpn'] as bool?) ?? false,
+      routeDefaultInterface: (json['routeDefaultInterface'] as String?) ?? '',
+      routeDefaultMark: (json['routeDefaultMark'] as num?)?.toInt() ?? 0,
+      routeDefaultDomainResolver:
+          (json['routeDefaultDomainResolver'] as String?) ?? '',
+      routeDefaultNetworkStrategy:
+          (json['routeDefaultNetworkStrategy'] as String?) ?? '',
+      routeDefaultNetworkType:
+          _stringList(json['routeDefaultNetworkType']),
+      routeDefaultFallbackNetworkType:
+          _stringList(json['routeDefaultFallbackNetworkType']),
+      routeDefaultFallbackDelay:
+          (json['routeDefaultFallbackDelay'] as String?) ?? '',
+      customDnsServers: _parseCustomDnsServers(json['customDnsServers']),
+      routeRuleSets: _parseRouteRuleSets(json['routeRuleSets']),
       overrideProfileDnsRoute:
           (json['overrideProfileDnsRoute'] as bool?) ?? false,
       routeProxyOutboundTag: (json['routeProxyOutboundTag'] as String?) ??
@@ -425,5 +531,30 @@ class AppSettings {
       return parsed;
     }
     return DnsRouteDefaults.routeRules();
+  }
+
+  /// 旧 settings.json 没有 `customDnsServers` 键时按空列表处理。
+  static List<CustomDnsServer> _parseCustomDnsServers(Object? raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map((item) => CustomDnsServer.fromJson(Map<String, dynamic>.from(item)))
+        .toList();
+  }
+
+  /// 旧 settings.json 没有 `routeRuleSets` 键时按空列表处理。
+  static List<RouteRuleSetEntry> _parseRouteRuleSets(Object? raw) {
+    if (raw is! List) return const [];
+    return raw
+        .whereType<Map>()
+        .map(
+          (item) => RouteRuleSetEntry.fromJson(Map<String, dynamic>.from(item)),
+        )
+        .toList();
+  }
+
+  static List<String> _stringList(Object? raw) {
+    if (raw is! List) return const [];
+    return [for (final item in raw) '$item'];
   }
 }
