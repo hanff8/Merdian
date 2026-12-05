@@ -60,7 +60,8 @@ flutter test
 
 # 按领域分组跑（推荐）
 flutter test test/core_domain_test.dart test/dns_route_synthesizer_test.dart
-flutter test test/config_policy_test.dart test/template_deploy_actions_test.dart
+flutter test test/config_policy_test.dart test/config_importer_test.dart test/config_import_controller_test.dart
+flutter test test/template_deploy_actions_test.dart
 flutter test test/route_editor_test.dart test/routing_screen_smoke_test.dart
 flutter test test/builtin_template_test.dart
 flutter test test/subscribe_template_synthesizer_test.dart test/grouped_template_synthesis_test.dart
@@ -179,6 +180,7 @@ native/                                各平台生成的核心动态库与 macO
 
 - `lib/core/config/config_synthesizer.dart` — 运行配置的合成入口。
 - `lib/core/config/config_policy.dart` — 所有合成路径共用的「设置 → sing-box 配置」策略单一真源（DNS/路由规则、TUN、clash_api、设置覆盖）。
+- `lib/core/config/config_importer.dart` — 反方向的「sing-box 配置 → 设置」：应用配置文件时反向生成五个页签的设置，并收集界面无法编辑的规则。
 - `lib/core/config/builtin_template.dart` — 分组增强模板（应用组 / connect / final / 地区组 / auto）。
 - `lib/core/config/outbound_graph.dart` — 出站引用图校验（悬空引用、urltest 嵌套、引用方向、环、route.final）。
 - `lib/core/config/strategy_groups.dart` — 从生效配置提取策略组（未连接时策略组页的数据源）。
@@ -227,6 +229,16 @@ native/                                各平台生成的核心动态库与 macO
 - 导入配置的出站 tag 不受 App 控制，逻辑出站 `proxy` / `direct` 经 `resolveProfileProxyOutbound` / `resolveProfileDirectOutbound` 映射到真实出站（优先 `proxy` → `connect` → 第一个 selector/urltest → 第一个非直连类出站）。找不到代理出站就不生成 `dns-remote`，`dns.final` 退回 `dns-direct`，指向 `proxy` 的规则丢弃。
 - 原 DNS 服务器被整体替换后，出站/入站/端点上残留的 `domain_resolver` 会悬空，必须由 `_dropStaleDomainResolvers` 清掉（见 4.2 与第 8 节）。
 - 精简合成 `ConfigSynthesizer.buildConfigMap` 与它共用 `buildGeneratedDnsBlock` / `buildGeneratedRouteBlock`（`config_policy.dart`）；改动这两个函数等于同时改动精简合成的输出。
+
+**「不覆盖」时配置文件是唯一真源**（`lib/core/config/config_importer.dart`）。开关关闭时，配置文件被应用为当前配置的那一刻，`importDnsRouteFromConfig(config, base)` 会把它反向推导成「路由与 DNS」页五个页签的内容：
+
+- `dns.servers` 按 tag 名（`dns-direct` / `dns-remote` / `dns-local`）识别角色，tag 不同则按 `detour` 指向的出站类型兜底（direct 类型 → 直连 DNS，其余 → 远程 DNS）；地址还原成 `223.5.5.5` / `https://host/dns-query` 的字符串写法。识别不出的 server 保持 GUI 原值并记一条 note。
+- `dns.rules` / `route.rules` 反解析成 `DnsRule` / `RouteRule`；与内置规则（按 `canonicalJson` 比对）等价的映射回内置 id，其余用 `import-dns-N` / `import-route-N`。App 每次合成都重新生成的固定前缀（`clash_mode` / `sniff` / `hijack-dns` / `ip_is_private`）在列表开头连续匹配时跳过。
+- **无法表达的规则不丢弃**：带 `DnsRule` / `RouteRule` 模型没有的字段（`type`、`network`、`disable_cache`、`rewrite_ttl`、`client_subnet`、`protocol` 等）的条目收进 `unsupportedDnsRules` / `unsupportedRouteRules`，运行时原样保留，UI 在对应页签顶部提示「有 N 条配置文件自带的规则无法在界面中编辑」。
+- **真实 tag 必须回写**：导入配置的出站往往不叫 `proxy`，DNS server 也不叫 `dns-direct`。`AppSettings.routeProxyOutboundTag` / `dnsRemoteServerTag` / `dnsDirectServerTag` / `dnsLocalServerTag` 记录「当前生效配置里对应角色的真实 tag」，`userRouteRules` / `dnsRulePrelude` / `routeRulePrelude` / `effectiveDnsFinal` / `buildGeneratedDnsBlock` / `buildGeneratedRouteBlock` 都读它们（空值回退默认名）。**否则用户一保存就写出 `outbound: proxy`，配置里没有这个 tag，内核 start 直接失败。**
+- 接入点：`AppController.initialize`（恢复 activeProfile）、`selectProfile`、`importSubscriptionUrl`、`importLocalContent`、`refreshSubscription`、`saveCustomRawJson`、`deleteProfile`，都在 `reloadTunnelIfRunning` **之前**调用。只有 `profile.hasRawJson` 才导入；切回无 raw JSON 的配置时调用 `resetDnsRouteTagsToGenerated` 把 tag 与指向它们的引用一起复位（否则分组模板的 `final` 这类兜底 tag 会在精简配置里悬空）。
+- 导入只写 DNS / 路由相关字段，端口、TUN、引擎偏好等一律不动，并强制 `overrideProfileDnsRoute = false`（导入即「以配置文件为准」）。
+- 「路由编辑」页签编辑的是「模板与部署」共享的草稿，与运行配置无关，页签顶部有说明文字。
 
 `check config` **不校验悬空引用**：指向不存在的 server/outbound 的 DNS 规则、路由规则、`dns.final`、`route.final`、`domain_resolver`，只有真正 `start` 才报错。验证这类改动必须跑真实 start（`test/builtin_template_test.dart` 的「真实内核校验」组），check 通过不代表没有悬空引用。
 

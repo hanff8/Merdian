@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../core/clash_api/clash_api_client.dart';
+import '../core/config/config_importer.dart';
 import '../core/config/config_synthesizer.dart';
 import '../core/config/strategy_groups.dart';
 import '../core/engine/ffi_engine.dart';
@@ -93,12 +94,84 @@ class AppController extends ChangeNotifier {
   String _activeProfileId = '';
   String get activeProfileId => _activeProfileId;
 
+  /// 当前配置文件里无法在界面中编辑的 DNS / 路由规则。
+  ///
+  /// 只放在内存里（不持久化）：它们是「当前生效配置」的派生物，切换配置
+  /// 后立即重算。非空时「路由与 DNS」页会提示用户这些规则运行时仍然生效。
+  List<Map<String, dynamic>> _unsupportedDnsRules = const [];
+  List<Map<String, dynamic>> get unsupportedDnsRules =>
+      List.unmodifiable(_unsupportedDnsRules);
+
+  List<Map<String, dynamic>> _unsupportedRouteRules = const [];
+  List<Map<String, dynamic>> get unsupportedRouteRules =>
+      List.unmodifiable(_unsupportedRouteRules);
+
+  /// 最近一次配置导入的说明（没有 dns 块、服务器角色无法识别等）。
+  List<String> _configImportNotes = const [];
+  List<String> get configImportNotes => List.unmodifiable(_configImportNotes);
+
   ProfileEntry? get activeProfile {
     if (_profiles.isEmpty) return null;
     for (final p in _profiles) {
       if (p.id == _activeProfileId) return p;
     }
     return _profiles.first;
+  }
+
+  /// 把「真实 tag」恢复成精简合成的约定名，返回设置是否发生变化。
+  ///
+  /// 规则与最终出口的引用也一并改回逻辑名，见
+  /// [resetDnsRouteTagsToGenerated]。
+  bool _resetDnsRouteTagsToGenerated() {
+    final reset = resetDnsRouteTagsToGenerated(_settings);
+    if (identical(reset, _settings)) return false;
+    _settings = reset;
+    return true;
+  }
+
+  /// 应用当前配置后，把配置文件里的 DNS / 路由反向写回设置。
+  ///
+  /// 「覆盖原配置」关闭（默认）时配置文件是运行时的唯一真源，界面必须
+  /// 展示它的真实内容而不是另一份设置。只有带 rawSingBoxJson 的配置需要
+  /// 反向导入：精简合成的订阅本来就由设置生成，反向覆盖只会把用户设置改乱。
+  ///
+  /// 必须在 [reloadTunnelIfRunning] 之前调用，否则热重载用的还是旧设置。
+  Future<void> _syncDnsRouteFromActiveProfile() async {
+    final profile = activeProfile;
+    if (profile == null) return;
+
+    if (!profile.hasRawJson) {
+      // 切回由设置生成的配置：真实 tag 恢复默认，其余 DNS / 路由设置保留
+      // 用户值（精简合成正是按这些值生成配置的）。
+      _unsupportedDnsRules = const [];
+      _unsupportedRouteRules = const [];
+      _configImportNotes = const [];
+      if (_resetDnsRouteTagsToGenerated()) {
+        await _storage.saveSettings(_settings);
+      }
+      return;
+    }
+
+    Map<String, dynamic>? config;
+    try {
+      final decoded = jsonDecode(profile.rawSingBoxJson!);
+      if (decoded is Map) config = Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      config = null;
+    }
+    if (config == null) {
+      _unsupportedDnsRules = const [];
+      _unsupportedRouteRules = const [];
+      _configImportNotes = const ['配置文件不是合法的 JSON 对象，未同步 DNS 与路由设置'];
+      return;
+    }
+
+    final result = importDnsRouteFromConfig(config, _settings);
+    _settings = result.settings;
+    _unsupportedDnsRules = result.unsupportedDnsRules;
+    _unsupportedRouteRules = result.unsupportedRouteRules;
+    _configImportNotes = result.notes;
+    await _storage.saveSettings(_settings);
   }
 
   TunnelLifecycleState _lifecycleState = TunnelLifecycleState.disconnected;
@@ -185,6 +258,10 @@ class AppController extends ChangeNotifier {
     } else if (_profiles.isNotEmpty) {
       _activeProfileId = _profiles.first.id;
     }
+
+    // 恢复的当前配置如果是原生 JSON，它的 DNS / 路由就是运行时的真实内容，
+    // 先把界面设置对齐过去，后面所有合成与热重载才用的是同一份。
+    await _syncDnsRouteFromActiveProfile();
 
     // Seed stored node latencies into lookup map
     for (final profile in _profiles) {
@@ -1270,6 +1347,8 @@ class AppController extends ChangeNotifier {
     _activeProfileId = id;
     _invalidateConfigGroupsCache();
     await _storage.saveActiveProfileId(id);
+    // 新配置可能是原生 JSON：先把它的 DNS / 路由读进设置，再热重载。
+    await _syncDnsRouteFromActiveProfile();
     notifyListeners();
     if (isConnected) {
       await reloadTunnelIfRunning();
@@ -1306,6 +1385,7 @@ class AppController extends ChangeNotifier {
     _invalidateConfigGroupsCache();
     await _storage.saveProfiles(_profiles);
     await _storage.saveActiveProfileId(_activeProfileId);
+    await _syncDnsRouteFromActiveProfile();
     _pushAppLog('info', '已导入订阅「${entry.name}」(${entry.nodes.length} 个节点)');
     notifyListeners();
     if (isConnected) {
@@ -1342,6 +1422,7 @@ class AppController extends ChangeNotifier {
     _invalidateConfigGroupsCache();
     await _storage.saveProfiles(_profiles);
     await _storage.saveActiveProfileId(_activeProfileId);
+    await _syncDnsRouteFromActiveProfile();
     _pushAppLog('info', '已导入本地配置「${entry.name}」(${entry.nodes.length} 个节点)');
     notifyListeners();
     if (isConnected) {
@@ -1372,6 +1453,11 @@ class AppController extends ChangeNotifier {
       quota: result.quota ?? target.quota,
     );
     await _replaceProfile(updated);
+    // 订阅内容变了，raw JSON 里的 DNS / 路由也可能跟着变；只有它是当前
+    // 生效配置时才需要重新导入。
+    if (_activeProfileId == updated.id) {
+      await _syncDnsRouteFromActiveProfile();
+    }
     _infoBanner = '订阅「${updated.name}」已更新 (${updated.nodes.length} 个节点)';
     _pushAppLog('info', _infoBanner!);
     if (isConnected && _activeProfileId == updated.id) {
@@ -1406,6 +1492,10 @@ class AppController extends ChangeNotifier {
       rawSingBoxJson: parsed.rawSingBoxJson,
     );
     await _replaceProfile(updated);
+    if (_activeProfileId == profileId) {
+      // 用户刚改的就是当前配置：界面上的 DNS / 路由要跟着新 JSON 走。
+      await _syncDnsRouteFromActiveProfile();
+    }
     _infoBanner = 'JSON 配置已通过核心校验并保存';
     if (isConnected && _activeProfileId == profileId) {
       await reloadTunnelIfRunning();
@@ -1431,6 +1521,7 @@ class AppController extends ChangeNotifier {
     if (_activeProfileId == profileId) {
       _activeProfileId = _profiles.first.id;
       await _storage.saveActiveProfileId(_activeProfileId);
+      await _syncDnsRouteFromActiveProfile();
       if (isConnected) {
         await reloadTunnelIfRunning();
       }

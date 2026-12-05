@@ -1,0 +1,565 @@
+// 从 sing-box 配置反向推导「路由与 DNS」页的 GUI 设置。
+//
+// 背景：AppSettings.overrideProfileDnsRoute 关闭（默认）时，配置文件是运行
+// 时的唯一真源，GUI 必须把它读出来展示，而不是让用户对着一份和实际运行
+// 不一致的设置。本文件是这条「配置 → 设置」方向的单一实现。
+//
+// 设计约束：
+//   * 纯 Dart，不 import Flutter；
+//   * 只写 DNS / 路由相关字段，端口、TUN、引擎偏好一律不动；
+//   * 无法用 DnsRule / RouteRule 表达的规则不丢弃，收集到
+//     `unsupportedDnsRules` / `unsupportedRouteRules`，运行时原样保留；
+//   * 导入配置里的真实出站 / DNS server tag 写回 AppSettings 的
+//     `routeProxyOutboundTag` 等字段，避免用户一保存就写出悬空的
+//     `outbound: proxy`。
+
+import '../models/app_settings.dart';
+import 'config_policy.dart';
+import 'dns_route_builder.dart';
+
+/// 反向导入的结果。
+class ConfigImportResult {
+  const ConfigImportResult({
+    required this.settings,
+    this.unsupportedDnsRules = const [],
+    this.unsupportedRouteRules = const [],
+    this.notes = const [],
+  });
+
+  /// 导入后的设置：DNS / 路由相关字段来自配置文件，其余字段沿用 [base]。
+  final AppSettings settings;
+
+  /// 无法用 [DnsRule] 表达、因此不在界面中展示的 DNS 规则（原样保留的
+  /// sing-box 规则条目）。非空时 UI 需要提示用户这些规则不可编辑。
+  final List<Map<String, dynamic>> unsupportedDnsRules;
+
+  /// 同上，路由规则。
+  final List<Map<String, dynamic>> unsupportedRouteRules;
+
+  /// 导入过程中的说明（例如「配置没有 dns 块」）。
+  final List<String> notes;
+}
+
+/// DNS 规则里 [DnsRule] 能表达的全部字段。
+const Set<String> _dnsRuleKeys = {
+  'domain_suffix',
+  'domain_keyword',
+  'rule_set',
+  'clash_mode',
+  'ip_is_private',
+  'server',
+  'action',
+};
+
+/// 路由规则里 [RouteRule] 能表达的全部字段。
+const Set<String> _routeRuleKeys = {
+  'domain_suffix',
+  'domain_keyword',
+  'ip_cidr',
+  'geoip',
+  'inbound',
+  'clash_mode',
+  'ip_is_private',
+  'action',
+  'outbound',
+  'protocol',
+};
+
+/// 从 [config] 推导 DNS / 路由设置，以 [base] 为底（其余字段保持不变）。
+ConfigImportResult importDnsRouteFromConfig(
+  Map<String, dynamic> config,
+  AppSettings base,
+) {
+  final notes = <String>[];
+  final unsupportedDnsRules = <Map<String, dynamic>>[];
+  final unsupportedRouteRules = <Map<String, dynamic>>[];
+
+  final outbounds = _mapList(config['outbounds']);
+  final outboundTypes = <String, String>{
+    for (final outbound in outbounds)
+      if (outbound['tag'] is String)
+        outbound['tag'] as String: '${outbound['type'] ?? ''}',
+  };
+
+  final directOutboundTag = resolveProfileDirectOutbound(outbounds);
+  final proxyOutboundTag = resolveProfileProxyOutbound(outbounds);
+  final hasNodes = proxyOutboundTag != null;
+
+  // 导入即「以配置文件为准」：覆盖开关必须关闭，否则用户一保存就会把
+  // 刚导入的规则整体替换掉。
+  var settings = base.copyWith(overrideProfileDnsRoute: false);
+
+  // ---------------------------------------------------------------------
+  // DNS servers
+  // ---------------------------------------------------------------------
+  final dnsRaw = config['dns'];
+  final dnsMap = dnsRaw is Map ? Map<String, dynamic>.from(dnsRaw) : null;
+  var directDns = base.directDns;
+  var remoteDns = base.remoteDns;
+  var directDnsTag = AppSettings.defaultDnsDirectServerTag;
+  var remoteDnsTag = AppSettings.defaultDnsRemoteServerTag;
+  var localDnsTag = AppSettings.defaultDnsLocalServerTag;
+
+  if (dnsMap == null) {
+    settings = settings.copyWith(dnsEnabled: false);
+    notes.add('配置文件没有 dns 块，已关闭自定义 DNS');
+  } else {
+    for (final server in _mapList(dnsMap['servers'])) {
+      final tag = (server['tag'] as String?)?.trim() ?? '';
+      final type = (server['type'] as String? ?? 'udp').toLowerCase();
+      final role = _dnsRole(
+        tag: tag,
+        type: type,
+        detour: server['detour'] as String?,
+        outboundTypes: outboundTypes,
+      );
+      if (role == null) {
+        notes.add(
+          'DNS 服务器「${tag.isEmpty ? '(无 tag)' : tag}」无法对应到界面中的'
+          '远程 / 直连 / 本地角色，已保持原设置',
+        );
+        continue;
+      }
+      switch (role) {
+        case _DnsRole.direct:
+          directDnsTag = tag.isEmpty ? directDnsTag : tag;
+          directDns = _dnsSpec(server, type) ?? directDns;
+        case _DnsRole.remote:
+          remoteDnsTag = tag.isEmpty ? remoteDnsTag : tag;
+          remoteDns = _dnsSpec(server, type) ?? remoteDns;
+        case _DnsRole.local:
+          localDnsTag = tag.isEmpty ? localDnsTag : tag;
+      }
+    }
+    settings = settings.copyWith(
+      dnsEnabled: true,
+      directDns: directDns,
+      remoteDns: remoteDns,
+      dnsDirectServerTag: directDnsTag,
+      dnsRemoteServerTag: remoteDnsTag,
+      dnsLocalServerTag: localDnsTag,
+      dnsIndependentCache: dnsMap['independent_cache'] == true,
+      dnsFinal: _nonEmptyString(dnsMap['final']) ?? base.dnsFinal,
+      dnsRules: _importDnsRules(
+        _mapList(dnsMap['rules']),
+        directTag: directDnsTag,
+        remoteTag: remoteDnsTag,
+        hasNodes: hasNodes,
+        unsupported: unsupportedDnsRules,
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------
+  // Route
+  // ---------------------------------------------------------------------
+  var routeFinal = base.routeFinal;
+  var autoDetect = base.routeAutoDetectInterface;
+  var routeRules = base.routeRules;
+  final routeRaw = config['route'];
+  if (routeRaw is Map) {
+    final route = Map<String, dynamic>.from(routeRaw);
+    final finalTag = _nonEmptyString(route['final']);
+    if (finalTag != null) {
+      routeFinal = outboundTypes[finalTag] == 'direct'
+          ? logicalDirectTag
+          : finalTag;
+    }
+    final detect = route['auto_detect_interface'];
+    if (detect is bool) autoDetect = detect;
+    routeRules = _importRouteRules(
+      _mapList(route['rules']),
+      outboundTypes: outboundTypes,
+      directTag: directOutboundTag,
+      proxyTag: proxyOutboundTag,
+      hasNodes: hasNodes,
+      unsupported: unsupportedRouteRules,
+    );
+  }
+
+  settings = settings.copyWith(
+    routeFinal: routeFinal,
+    routeAutoDetectInterface: autoDetect,
+    routeRules: routeRules,
+    routeProxyOutboundTag:
+        proxyOutboundTag ?? AppSettings.defaultRouteProxyOutboundTag,
+  );
+
+  return ConfigImportResult(
+    settings: settings,
+    unsupportedDnsRules: unsupportedDnsRules,
+    unsupportedRouteRules: unsupportedRouteRules,
+    notes: notes,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 反向：从「导入配置的真实 tag」回到精简合成的约定名
+// ---------------------------------------------------------------------------
+
+/// 把从导入配置继承来的真实 tag 恢复成精简合成的约定名。
+///
+/// 切回由设置生成的配置时必须调用：精简配置里只有 `proxy` / `direct` /
+/// `dns-remote` / `dns-direct` / `dns-local`，继续引用导入配置里的
+/// 真实 tag 就是悬空引用，内核 start 会直接失败。
+///
+/// 除了 4 个 tag 字段，还会把指向它们的规则、`dnsFinal`、`routeFinal`
+/// 一起改回逻辑名。用户规则的内容（域名、动作、顺序）保持不变。
+AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
+  final oldProxy = settings.effectiveRouteProxyOutboundTag;
+  final oldRemote = settings.effectiveDnsRemoteServerTag;
+  final oldDirect = settings.effectiveDnsDirectServerTag;
+  final oldLocal = settings.effectiveDnsLocalServerTag;
+  final tagsUnchanged =
+      oldProxy == AppSettings.defaultRouteProxyOutboundTag &&
+          oldRemote == AppSettings.defaultDnsRemoteServerTag &&
+          oldDirect == AppSettings.defaultDnsDirectServerTag &&
+          oldLocal == AppSettings.defaultDnsLocalServerTag;
+
+  String mapDnsServer(String tag) {
+    if (tag == oldDirect) return AppSettings.defaultDnsDirectServerTag;
+    if (tag == oldRemote) return AppSettings.defaultDnsRemoteServerTag;
+    if (tag == oldLocal) return AppSettings.defaultDnsLocalServerTag;
+    return tag;
+  }
+
+  // 最终出口必须落在精简配置真实存在的 tag 上：约定名之外的值（例如分组
+  // 模板的 `final` 选择器）在精简配置里并不存在，只能退到代理/远程。
+  final dnsFinal = switch (mapDnsServer(settings.dnsFinal)) {
+    final value
+        when value == AppSettings.defaultDnsDirectServerTag ||
+            value == AppSettings.defaultDnsRemoteServerTag ||
+            value == AppSettings.defaultDnsLocalServerTag =>
+      value,
+    _ => AppSettings.defaultDnsRemoteServerTag,
+  };
+  final routeFinal = switch (settings.routeFinal) {
+    final value
+        when value == logicalProxyTag ||
+            value == logicalDirectTag ||
+            value == oldProxy =>
+      value == oldProxy ? logicalProxyTag : value,
+    _ => logicalProxyTag,
+  };
+
+  if (tagsUnchanged &&
+      dnsFinal == settings.dnsFinal &&
+      routeFinal == settings.routeFinal) {
+    return settings;
+  }
+
+  return settings.copyWith(
+    routeProxyOutboundTag: AppSettings.defaultRouteProxyOutboundTag,
+    dnsRemoteServerTag: AppSettings.defaultDnsRemoteServerTag,
+    dnsDirectServerTag: AppSettings.defaultDnsDirectServerTag,
+    dnsLocalServerTag: AppSettings.defaultDnsLocalServerTag,
+    dnsFinal: dnsFinal,
+    routeFinal: routeFinal,
+    dnsRules: [
+      for (final rule in settings.dnsRules)
+        mapDnsServer(rule.server) == rule.server
+            ? rule
+            : rule.copyWith(server: mapDnsServer(rule.server)),
+    ],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// DNS
+// ---------------------------------------------------------------------------
+
+enum _DnsRole { direct, remote, local }
+
+/// 判定一条 DNS server 在界面里对应哪个角色。
+///
+/// 先按约定 tag 名（dns-direct / dns-remote / dns-local）识别；名字不同时
+/// 按 `detour` 指向的出站类型兜底：direct 类型 → 直连，其余 → 远程。
+_DnsRole? _dnsRole({
+  required String tag,
+  required String type,
+  required String? detour,
+  required Map<String, String> outboundTypes,
+}) {
+  if (tag == AppSettings.defaultDnsDirectServerTag) return _DnsRole.direct;
+  if (tag == AppSettings.defaultDnsRemoteServerTag) return _DnsRole.remote;
+  if (tag == AppSettings.defaultDnsLocalServerTag) return _DnsRole.local;
+  if (type == 'local') return _DnsRole.local;
+  if (detour != null && detour.isNotEmpty) {
+    final detourType = outboundTypes[detour];
+    if (detourType == 'direct') return _DnsRole.direct;
+    if (detourType != null) return _DnsRole.remote;
+  }
+  return null;
+}
+
+/// 把 sing-box DNS server 还原成界面里 `directDns` / `remoteDns` 的字符串写法。
+///
+/// 与 [buildDnsServer] 互逆：udp → `host[:port]`，https → `https://host[:port]/path`，
+/// tls → `tls://host[:port]`。local / dhcp / fakeip 等没有对应写法，返回 null。
+String? _dnsSpec(Map<String, dynamic> server, String type) {
+  final host = _nonEmptyString(server['server']);
+  if (host == null) return null;
+  final port = server['server_port'];
+  final portSuffix =
+      port is num && port > 0 ? ':${port.toInt()}' : '';
+  switch (type) {
+    case 'udp':
+    case 'tcp':
+      return '$host$portSuffix';
+    case 'https':
+      final rawPath = _nonEmptyString(server['path']);
+      final path = rawPath ?? '/dns-query';
+      return 'https://$host$portSuffix${path.startsWith('/') ? path : '/$path'}';
+    case 'tls':
+      return 'tls://$host$portSuffix';
+    default:
+      return null;
+  }
+}
+
+List<DnsRule> _importDnsRules(
+  List<Map<String, dynamic>> rawRules, {
+  required String directTag,
+  required String remoteTag,
+  required bool hasNodes,
+  required List<Map<String, dynamic>> unsupported,
+}) {
+  // App 每次合成都会重新生成这段固定前缀（clash_mode → 服务器），它不属于
+  // 用户规则。只在列表**开头连续匹配**时跳过：内置的 dns-global-remote 与
+  // 前缀第二项完全同形，出现在用户规则区时必须映射回内置 id 而不是丢掉。
+  final prelude = <Map<String, dynamic>>[
+    {'clash_mode': 'direct', 'server': directTag},
+    if (hasNodes) {'clash_mode': 'global', 'server': remoteTag},
+  ];
+  final builtin = <String, DnsRule>{
+    for (final rule in DnsRouteDefaults.defaultDnsRules)
+      canonicalJson(buildDnsRules([rule]).first): rule,
+  };
+
+  final out = <DnsRule>[];
+  final emittedBuiltinIds = <String>{};
+  var preludeIndex = 0;
+  for (final raw in rawRules) {
+    final canonical = canonicalJson(raw);
+    if (preludeIndex < prelude.length &&
+        canonical == canonicalJson(prelude[preludeIndex])) {
+      preludeIndex++;
+      continue;
+    }
+    // 前缀一旦中断就不再匹配，避免把用户规则误当生成的前缀。
+    preludeIndex = prelude.length;
+    if (!_dnsRuleKeys.containsAll(raw.keys)) {
+      unsupported.add(raw);
+      continue;
+    }
+    final action = raw['action'];
+    if (action != null && action != 'route' && action != 'reject') {
+      unsupported.add(raw);
+      continue;
+    }
+    final server = _nonEmptyString(raw['server']);
+    if (server == null && action != 'reject') {
+      unsupported.add(raw);
+      continue;
+    }
+    final rule = DnsRule(
+      id: 'import-dns-${out.length + 1}',
+      name: _dnsRuleName(raw, out.length + 1),
+      domainSuffixes: _stringList(raw['domain_suffix']),
+      domainKeywords: _stringList(raw['domain_keyword']),
+      geosite: _stringList(raw['rule_set']),
+      server: server ?? '',
+      action: switch (action) {
+        'route' => DnsRuleAction.route,
+        'reject' => DnsRuleAction.reject,
+        _ => DnsRuleAction.routeServer,
+      },
+      clashMode: _nonEmptyString(raw['clash_mode']),
+      ipIsPrivate: raw['ip_is_private'] == true,
+    );
+    final builtinRule = builtin[canonicalJson(buildDnsRules([rule]).first)];
+    if (builtinRule != null) {
+      // 与内置三条规则等价：复用内置 id / 名称，让「恢复默认」和
+      // 绕过开关继续生效。
+      if (emittedBuiltinIds.add(builtinRule.id)) out.add(builtinRule);
+      continue;
+    }
+    out.add(rule);
+  }
+  return out;
+}
+
+String _dnsRuleName(Map<String, dynamic> raw, int index) {
+  final ruleSet = _stringList(raw['rule_set']);
+  if (ruleSet.isNotEmpty) return ruleSet.first;
+  final suffixes = _stringList(raw['domain_suffix']);
+  if (suffixes.isNotEmpty) return suffixes.first;
+  return '导入 DNS 规则 $index';
+}
+
+// ---------------------------------------------------------------------------
+// Route
+// ---------------------------------------------------------------------------
+
+List<RouteRule> _importRouteRules(
+  List<Map<String, dynamic>> rawRules, {
+  required Map<String, String> outboundTypes,
+  required String? directTag,
+  required String? proxyTag,
+  required bool hasNodes,
+  required List<Map<String, dynamic>> unsupported,
+}) {
+  // 与 config_policy.routeRulePrelude 同形：sniff → hijack-dns →
+  // 私有网段直连 → Clash 模式。App 每次合成都会重新生成，导入时跳过。
+  // 比对时把出站 tag 归一成逻辑名：配置里的直连出站可能叫「直连」、代理
+  // 出站可能叫「我的节点」，但结构上与 App 生成的前缀完全一致，属于
+  // 「每次合成都重新生成」的那一段，不该变成用户规则。
+  final prelude = <Map<String, dynamic>>[
+    {'action': 'sniff'},
+    {'protocol': 'dns', 'action': 'hijack-dns'},
+    if (directTag != null) {'ip_is_private': true, 'outbound': logicalDirectTag},
+    if (directTag != null) {'clash_mode': 'direct', 'outbound': logicalDirectTag},
+    if (hasNodes && proxyTag != null)
+      {'clash_mode': 'global', 'outbound': logicalProxyTag},
+  ];
+  String normalizeRoute(Map<String, dynamic> raw) {
+    final outbound = raw['outbound'];
+    if (outbound is! String) return canonicalJson(raw);
+    final mapped = outbound == directTag
+        ? logicalDirectTag
+        : outbound == proxyTag
+            ? logicalProxyTag
+            : outbound;
+    return canonicalJson({...raw, 'outbound': mapped});
+  }
+  final builtin = <String, RouteRule>{
+    for (final rule in DnsRouteDefaults.defaultRouteRules)
+      canonicalJson(buildRouteRules([rule]).first): rule,
+  };
+
+  final out = <RouteRule>[];
+  final emittedBuiltinIds = <String>{};
+  var preludeIndex = 0;
+  for (final raw in rawRules) {
+    if (preludeIndex < prelude.length &&
+        normalizeRoute(raw) == canonicalJson(prelude[preludeIndex])) {
+      preludeIndex++;
+      continue;
+    }
+    // 前缀一旦中断就不再匹配：后面的 sniff / clash_mode 规则属于用户或
+    // 配置作者自己写的，要原样映射回规则列表。
+    preludeIndex = prelude.length;
+    if (!_routeRuleKeys.containsAll(raw.keys)) {
+      unsupported.add(raw);
+      continue;
+    }
+    final action = raw['action'] as String?;
+    if (action != null &&
+        action != 'sniff' &&
+        action != 'hijack-dns' &&
+        action != 'reject' &&
+        action != 'route') {
+      unsupported.add(raw);
+      continue;
+    }
+
+    // sniff / hijack-dns 是动作规则，RouteRule 不支持同时携带匹配条件。
+    if (action == 'sniff' || action == 'hijack-dns') {
+      if (raw.keys.any((key) => key != 'action' && key != 'protocol')) {
+        unsupported.add(raw);
+        continue;
+      }
+      out.add(
+        RouteRule(
+          id: 'import-route-${out.length + 1}',
+          name: action == 'sniff' ? '协议嗅探' : '劫持 DNS',
+          sniff: action == 'sniff',
+          hijackDns: action == 'hijack-dns',
+        ),
+      );
+      continue;
+    }
+
+    // 到这里 protocol 只可能是匹配条件（hijack-dns 已在上面处理），
+    // RouteRule 没有对应字段，交给 unsupported 原样保留。
+    if (raw.containsKey('protocol')) {
+      unsupported.add(raw);
+      continue;
+    }
+
+    final outboundTag = _nonEmptyString(raw['outbound']);
+    if (action == null && outboundTag == null) {
+      unsupported.add(raw);
+      continue;
+    }
+    final RouteRuleAction routeAction;
+    if (action == 'reject') {
+      routeAction = RouteRuleAction.reject;
+    } else if (outboundTag == null) {
+      unsupported.add(raw);
+      continue;
+    } else if (outboundTypes[outboundTag] == 'direct' ||
+        outboundTag == logicalDirectTag) {
+      routeAction = RouteRuleAction.direct;
+    } else if (outboundTypes[outboundTag] == 'block' ||
+        outboundTypes[outboundTag] == 'reject') {
+      routeAction = RouteRuleAction.reject;
+    } else {
+      routeAction = RouteRuleAction.proxy;
+    }
+
+    final rule = RouteRule(
+      id: 'import-route-${out.length + 1}',
+      name: _routeRuleName(raw, out.length + 1),
+      domainSuffixes: _stringList(raw['domain_suffix']),
+      domainKeywords: _stringList(raw['domain_keyword']),
+      ipCidrs: _stringList(raw['ip_cidr']),
+      geoip: _stringList(raw['geoip']),
+      inboundTags: _stringList(raw['inbound']),
+      action: routeAction,
+      clashMode: _nonEmptyString(raw['clash_mode']),
+      ipIsPrivate: raw['ip_is_private'] == true,
+    );
+    final canonical = canonicalJson(buildRouteRules([rule]).first);
+    final builtinRule = builtin[canonical];
+    if (builtinRule != null) {
+      if (emittedBuiltinIds.add(builtinRule.id)) out.add(builtinRule);
+      continue;
+    }
+    out.add(rule);
+  }
+  return out;
+}
+
+String _routeRuleName(Map<String, dynamic> raw, int index) {
+  final suffixes = _stringList(raw['domain_suffix']);
+  if (suffixes.isNotEmpty) return suffixes.first;
+  final geoip = _stringList(raw['geoip']);
+  if (geoip.isNotEmpty) return 'geoip ${geoip.first}';
+  final cidrs = _stringList(raw['ip_cidr']);
+  if (cidrs.isNotEmpty) return cidrs.first;
+  return '导入路由规则 $index';
+}
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+List<Map<String, dynamic>> _mapList(Object? value) {
+  if (value is! List) return const [];
+  return [
+    for (final item in value)
+      if (item is Map) Map<String, dynamic>.from(item),
+  ];
+}
+
+List<String> _stringList(Object? value) {
+  if (value is! List) return const [];
+  return [for (final item in value) '$item'];
+}
+
+String? _nonEmptyString(Object? value) {
+  if (value is! String) return null;
+  final trimmed = value.trim();
+  return trimmed.isEmpty ? null : trimmed;
+}

@@ -225,9 +225,7 @@ class _RoutingScreenState extends State<RoutingScreen>
               _buildDnsRulesTab(),
               _buildRouteStrategyTab(),
               _buildRouteRulesTab(),
-              RouteConfigEditor(
-                controller: widget.controller.templateConfig.controller,
-              ),
+              _buildRouteEditorTab(),
             ],
           ),
         ),
@@ -338,9 +336,14 @@ class _RoutingScreenState extends State<RoutingScreen>
   Widget _buildDnsRulesTab() {
     final mc = context.mc;
     final rules = _settings.dnsRules;
+    final unsupported = widget.controller.unsupportedDnsRules;
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
+        if (unsupported.isNotEmpty) ...[
+          _UnsupportedRulesNotice(count: unsupported.length),
+          const SizedBox(height: 12),
+        ],
         _RulesToolbar(
           count: rules.length,
           onAdd: _addDnsRule,
@@ -469,9 +472,14 @@ class _RoutingScreenState extends State<RoutingScreen>
   Widget _buildRouteRulesTab() {
     final mc = context.mc;
     final rules = _settings.routeRules;
+    final unsupported = widget.controller.unsupportedRouteRules;
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
+        if (unsupported.isNotEmpty) ...[
+          _UnsupportedRulesNotice(count: unsupported.length),
+          const SizedBox(height: 12),
+        ],
         _RulesToolbar(
           count: rules.length,
           onAdd: _addRouteRule,
@@ -498,6 +506,33 @@ class _RoutingScreenState extends State<RoutingScreen>
             ),
             if (i != rules.length - 1) const SizedBox(height: 12),
           ],
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Tab 5: 路由编辑（模板草稿）
+  // ---------------------------------------------------------------------------
+
+  /// 第 5 个页签编辑的是「模板与部署」共享的配置草稿，和当前运行配置无关。
+  /// 只加一行说明，语义保持原样。
+  Widget _buildRouteEditorTab() {
+    final mc = context.mc;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 22, 22, 0),
+          child: Text(
+            '此页编辑的是「模板与部署」的配置草稿，不直接影响当前运行配置',
+            style: TextStyle(fontSize: 11.5, height: 1.5, color: mc.inkMuted),
+          ),
+        ),
+        Expanded(
+          child: RouteConfigEditor(
+            controller: widget.controller.templateConfig.controller,
+          ),
+        ),
       ],
     );
   }
@@ -1115,6 +1150,42 @@ class _RulesToolbar extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// 配置文件自带、但界面无法编辑的规则提示。
+///
+/// 这些规则运行时仍然按原配置生效（不会因为界面上看不到就消失），
+/// 所以必须显式告诉用户，避免「界面上没有 = 不生效」的误解。
+class _UnsupportedRulesNotice extends StatelessWidget {
+  const _UnsupportedRulesNotice({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: mc.warningSoft,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: mc.warning.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 15, color: mc.warning),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '有 $count 条配置文件自带的规则无法在界面中编辑，运行时仍按原配置生效',
+              style: TextStyle(fontSize: 11.5, height: 1.5, color: mc.inkSecondary),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
