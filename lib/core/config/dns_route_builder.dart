@@ -426,9 +426,12 @@ List<Map<String, dynamic>> buildDnsRules(List<DnsRule> rules) {
 ///
 /// [proxyTag] 是「代理」动作要写出的出站 tag。精简配置里就是 `proxy`，
 /// 导入的原生配置里可能是任意名字（见 `AppSettings.routeProxyOutboundTag`）。
+/// [directTag] 同理：导入配置的直连出站常常不叫 `direct`，写死会留下悬空
+/// 引用，规则在混合模式下会被整条丢弃。
 List<Map<String, dynamic>> buildRouteRules(
   List<RouteRule> rules, {
   String proxyTag = 'proxy',
+  String directTag = 'direct',
 }) {
   final out = <Map<String, dynamic>>[];
   for (final rule in rules) {
@@ -473,7 +476,7 @@ List<Map<String, dynamic>> buildRouteRules(
       case RouteRuleAction.proxy:
         entry['outbound'] = proxyTag;
       case RouteRuleAction.direct:
-        entry['outbound'] = 'direct';
+        entry['outbound'] = directTag;
       case RouteRuleAction.reject:
       case RouteRuleAction.block:
         entry['action'] = 'reject';
