@@ -41,6 +41,88 @@ class BuiltinTemplate {
     return const JsonEncoder.withIndent('  ').convert(map);
   }
 
+  /// 生成「模板本体」预览 JSON：保留 `{all}` 占位符与地区 `filter`，
+  /// 不展开当前订阅里的任何真实节点。
+  ///
+  /// 分组增强模板的 configJson 只有一个动态标记，
+  /// 直接展示没有意义；「预览模板」用这份骨架说明模板的固定结构：
+  /// 应用组、地区组、auto / connect / final 的引用方向，以及地区过滤规则。
+  static String buildTemplatePreviewJson({required AppSettings settings}) {
+    return const JsonEncoder.withIndent('  ')
+        .convert(buildTemplatePreviewMap(settings: settings));
+  }
+
+  static Map<String, dynamic> buildTemplatePreviewMap({
+    required AppSettings settings,
+  }) {
+    final regionTags = <String>[
+      for (final region in regionCatalog) 'region-${region.id}',
+    ];
+    final outbounds = <Map<String, dynamic>>[];
+
+    // 应用组只引用 connect、地区组与 direct，保持单向引用。
+    for (final app in appCatalog) {
+      outbounds.add({
+        'type': 'selector',
+        'tag': 'app-${app.id}',
+        'outbounds': <String>['connect', ...regionTags, 'direct'],
+        'default': 'connect',
+        'interrupt_exist_connections': false,
+      });
+    }
+
+    // 地区组用 {all} 占位，生成时按地区关键字过滤真实节点。
+    for (final region in regionCatalog) {
+      outbounds.add({
+        'type': 'urltest',
+        'tag': 'region-${region.id}',
+        'outbounds': <String>['{all}'],
+        'filter': [
+          {'action': 'include', 'keywords': region.keywords},
+        ],
+        'url': settings.latencyTestUrl,
+        'interval': '3m',
+        'tolerance': 50,
+      });
+    }
+
+    outbounds.add({
+      'type': 'urltest',
+      'tag': 'auto',
+      'outbounds': <String>['{all}'],
+      'url': settings.latencyTestUrl,
+      'interval': '3m',
+      'tolerance': 50,
+    });
+    outbounds.add({
+      'type': 'selector',
+      'tag': 'connect',
+      'outbounds': <String>['auto', ...regionTags, 'direct'],
+      'default': 'auto',
+      'interrupt_exist_connections': false,
+    });
+    outbounds.add({
+      'type': 'selector',
+      'tag': 'final',
+      'outbounds': <String>['connect', 'auto', ...regionTags, 'direct'],
+      'default': 'connect',
+      'interrupt_exist_connections': false,
+    });
+    outbounds.add({'type': 'direct', 'tag': 'direct'});
+
+    return {
+      'log': {'level': settings.logLevel, 'timestamp': true},
+      'outbounds': outbounds,
+      'route': {
+        'auto_detect_interface': settings.routeAutoDetectInterface,
+        'final': 'final',
+      },
+      'experimental': {
+        'clash_api': clashApiSettings(settings),
+      },
+    };
+  }
+
   static Map<String, dynamic> buildMap({
     required ProfileEntry profile,
     required AppSettings settings,

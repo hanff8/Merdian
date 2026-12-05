@@ -479,6 +479,89 @@ void main() {
     );
   });
 
+  test('extractPlaceholders 识别节点组占位符并排除 {all}', () {
+    final template = SubscribeTemplateCatalog.byId('tun-full');
+    expect(template, isNotNull);
+    final keys = SubscribeTemplateSynthesizer.extractPlaceholders(
+      template!.configJson,
+    );
+
+    expect(keys, ['机场1', '机场2']);
+    expect(keys, isNot(contains('all')));
+  });
+
+  test('groups 非空且没有 all 键时 {all} 仍汇总全部节点', () {
+    final template = SubscribeTemplate(
+      id: 't',
+      name: 't',
+      description: '',
+      configJson: _template({
+        'outbounds': [
+          {'type': 'selector', 'tag': 'proxy', 'outbounds': ['{all}']},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+      }),
+    );
+    final hk = _node('hk-01');
+    final jp = _node('jp-01');
+    final result = synthesizer.synthesize(
+      template: template,
+      profile: _profile([hk]),
+      settings: settings,
+      // 页面按订阅前缀分组时没有显式的 all 键。
+      groups: {
+        '默认分组': [hk],
+        '机场1': [jp],
+      },
+    );
+    final proxy = _outbounds(_config(result))
+        .firstWhere((outbound) => outbound['tag'] == 'proxy');
+
+    expect(proxy['outbounds'], ['hk-01', 'jp-01']);
+    expect(
+      result.warnings.any((warning) => warning.contains('未知占位符')),
+      isFalse,
+    );
+  });
+
+  test('文本型变量替换字符串占位符，节点组占位符不受影响', () {
+    final template = SubscribeTemplate(
+      id: 't',
+      name: 't',
+      description: '',
+      configJson: _template({
+        'dns': {
+          'servers': [
+            {'type': 'udp', 'tag': 'custom', 'server': '{custom_dns}'},
+          ],
+          'final': 'custom',
+        },
+        'outbounds': [
+          {'type': 'selector', 'tag': 'proxy', 'outbounds': ['{机场1}']},
+          {'type': 'direct', 'tag': 'direct'},
+        ],
+      }),
+    );
+    final result = synthesizer.synthesize(
+      template: template,
+      profile: _profile(const []),
+      settings: settings,
+      groups: {
+        '机场1': [_node('hk-01')],
+      },
+      customTextVariables: {'custom_dns': '9.9.9.9'},
+    );
+    final config = _config(result);
+    final servers = ((config['dns'] as Map)['servers'] as List)
+        .cast<Map<String, dynamic>>();
+    final proxy = _outbounds(config)
+        .firstWhere((outbound) => outbound['tag'] == 'proxy');
+
+    expect(servers.firstWhere((s) => s['tag'] == 'custom')['server'], '9.9.9.9');
+    expect(proxy['outbounds'], ['hk-01']);
+    expect(result.warnings.any((w) => w.contains('未知占位符')), isFalse);
+  });
+
   test('内置模板至少两个且 JSON 合法', () {
     expect(SubscribeTemplateCatalog.builtIns.length, greaterThanOrEqualTo(2));
     for (final id in ['tun-full', 'rule-lite']) {

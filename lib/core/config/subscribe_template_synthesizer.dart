@@ -115,6 +115,7 @@ class SubscribeTemplateSynthesizer {
     required ProfileEntry profile,
     required AppSettings settings,
     Map<String, List<ProxyNode>> groups = const {},
+    Map<String, String> customTextVariables = const {},
   }) {
     final warnings = <String>[];
 
@@ -129,6 +130,13 @@ class SubscribeTemplateSynthesizer {
     }
 
     final root = _decodeTemplate(template.configJson);
+
+    // 文本型自定义变量：在占位符解析之前把字符串值里的 {key} 替换成
+    // 用户配置的文本（例如自定义 DNS 地址）。只替换已配置且非空的变量，
+    // 未配置的 {机场1} / {机场2|前缀} 仍交给下面的节点组解析。
+    if (customTextVariables.isNotEmpty) {
+      _applyTextVariables(root, customTextVariables);
+    }
 
     // 用户常直接粘贴上游旧模板；先做无副作用的 v1.14 字段归一化。
     _normalizeLegacy(root, warnings);
@@ -342,6 +350,84 @@ class SubscribeTemplateSynthesizer {
       groupTags: groupTags,
       warnings: const [],
     );
+  }
+
+  /// 扫描模板 JSON 中的 `{变量名}` / `{变量名|前缀}` 占位符。
+  ///
+  /// 按出现顺序去重返回变量名（不含花括号），排除内置的
+  /// `all` / `default` / `默认`——它们由 `{all}` 语义统一处理，
+  /// 不需要用户再绑定。分组增强模板只存一个标记，返回空列表。
+  static List<String> extractPlaceholders(String templateJson) {
+    final result = <String>[];
+    for (final match in _placeholderPattern.allMatches(templateJson)) {
+      final inner = (match.group(1) ?? '').trim();
+      if (inner.isEmpty) continue;
+      final label = inner.split('|').first.trim();
+      if (label.isEmpty) continue;
+      if (_reservedPlaceholderLabels.contains(label) ||
+          _reservedPlaceholderLabels.contains(label.toLowerCase())) {
+        continue;
+      }
+      if (!result.contains(label)) result.add(label);
+    }
+    return result;
+  }
+
+  // 只匹配「花括号里是占位符名」的片段：首个字符不能是引号/花括号/空白，
+  // 这样 JSON 结构里的 `{"tag": "x"}` 不会被误当成占位符。
+  static final RegExp _placeholderPattern =
+      RegExp(r'\{\s*([^"{}|\s][^{}|]*?)\s*(?:\|[^{}]*)?\}');
+
+  static const Set<String> _reservedPlaceholderLabels = {
+    'all',
+    'default',
+    '默认',
+  };
+
+  /// 递归替换模板 JSON 字符串值里的文本型变量占位符。
+  static void _applyTextVariables(Object? node, Map<String, String> variables) {
+    if (node is Map) {
+      for (final key in node.keys.toList()) {
+        final value = node[key];
+        if (value is String) {
+          final replaced = _replaceTextVariables(value, variables);
+          if (replaced != value) node[key] = replaced;
+        } else {
+          _applyTextVariables(value, variables);
+        }
+      }
+      return;
+    }
+    if (node is List) {
+      for (var i = 0; i < node.length; i++) {
+        final value = node[i];
+        if (value is String) {
+          final replaced = _replaceTextVariables(value, variables);
+          if (replaced != value) node[i] = replaced;
+        } else {
+          _applyTextVariables(value, variables);
+        }
+      }
+    }
+  }
+
+  static String _replaceTextVariables(
+    String source,
+    Map<String, String> variables,
+  ) {
+    var result = source;
+    for (final entry in variables.entries) {
+      final key = entry.key.trim();
+      final value = entry.value;
+      if (key.isEmpty || value.isEmpty) continue;
+      // 内置占位符不能当文本变量覆盖，避免破坏 {all} 的节点展开。
+      if (_reservedPlaceholderLabels.contains(key) ||
+          _reservedPlaceholderLabels.contains(key.toLowerCase())) {
+        continue;
+      }
+      result = result.replaceAll('{$key}', value);
+    }
+    return result;
   }
 
   static Map<String, dynamic> _decodeTemplate(String source) {
@@ -567,9 +653,22 @@ class SubscribeTemplateSynthesizer {
       if (groups.containsKey('all')) {
         return _ResolvedGroup('all', groups['all'] ?? const <ProxyNode>[]);
       }
-      if (groups.isEmpty) {
-        return _ResolvedGroup('all', profile.nodes);
+      // 页面按订阅前缀分组时，groups 里只有「默认分组」「机场1」这类键，
+      // 没有显式的 all。此时 {all} / {default} 仍必须汇总所有节点，
+      // 否则会被误判成未知占位符整条移除（模板的 proxy / auto 就空了）。
+      final merged = <ProxyNode>[];
+      final seenTags = <String>{};
+      void addAll(Iterable<ProxyNode> nodes) {
+        for (final node in nodes) {
+          if (seenTags.add(node.tag)) merged.add(node);
+        }
       }
+
+      addAll(profile.nodes);
+      for (final entry in groups.entries) {
+        addAll(entry.value);
+      }
+      return _ResolvedGroup('all', merged);
     }
     return null;
   }

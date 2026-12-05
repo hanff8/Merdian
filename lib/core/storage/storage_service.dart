@@ -7,6 +7,7 @@ import '../config/subscribe_template.dart';
 import '../models/app_settings.dart';
 import '../models/deploy_settings.dart';
 import '../models/profile_entry.dart';
+import '../models/template_variable.dart';
 import '../parser/share_uri_parser.dart';
 
 class StorageService {
@@ -203,19 +204,78 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     }
   }
 
-  /// 补齐缺失的内置模板，保留用户自建模板及其顺序。
+  /// 同步内置模板，保留用户自建模板及其顺序。
+  ///
+  /// 旧版本曾把内置模板落盘，之后模板体可能已经升级；这里对 id 命中内置
+  /// 目录的项始终用代码里的最新定义替换，确保内置模板永远保留原始占位符
+  /// （`{all}`、`{机场1}`、`filter` 等），不会被旧副本覆盖。
   Future<List<SubscribeTemplate>> _mergeBuiltIns(
     List<SubscribeTemplate> stored,
   ) async {
-    final existingIds = stored.map((t) => t.id).toSet();
-    final missing = SubscribeTemplateCatalog.builtIns
-        .where((t) => !existingIds.contains(t.id))
-        .toList();
-    if (missing.isEmpty) return stored;
+    final builtInsById = <String, SubscribeTemplate>{
+      for (final template in SubscribeTemplateCatalog.builtIns)
+        template.id: template,
+    };
+    final merged = <SubscribeTemplate>[];
+    var changed = false;
 
-    final merged = <SubscribeTemplate>[...stored, ...missing];
+    for (final template in stored) {
+      final latest = builtInsById[template.id];
+      if (latest == null) {
+        merged.add(template);
+        continue;
+      }
+      merged.add(latest);
+      if (!_sameTemplate(template, latest)) changed = true;
+    }
+
+    final storedIds = stored.map((template) => template.id).toSet();
+    for (final latest in SubscribeTemplateCatalog.builtIns) {
+      if (storedIds.contains(latest.id)) continue;
+      merged.add(latest);
+      changed = true;
+    }
+
+    if (!changed) return stored;
     await saveTemplates(merged);
     return merged;
+  }
+
+  static bool _sameTemplate(SubscribeTemplate a, SubscribeTemplate b) {
+    return a.name == b.name &&
+        a.description == b.description &&
+        a.configJson == b.configJson &&
+        a.isBuiltIn == b.isBuiltIn;
+  }
+
+  /// 读取模板占位符变量；文件不存在或解析失败时返回空列表。
+  Future<List<TemplateVariable>> loadTemplateVariables() async {
+    final base = await getBaseDir();
+    final file = File('$base/template_variables.json');
+    if (!file.existsSync()) return const [];
+    try {
+      final raw = await file.readAsString();
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map>()
+          .map((item) => TemplateVariable.fromJson(Map<String, dynamic>.from(item)))
+          .where((variable) => variable.key.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 原子写入模板占位符变量。
+  Future<void> saveTemplateVariables(List<TemplateVariable> variables) async {
+    final base = await getBaseDir();
+    final file = File('$base/template_variables.json');
+    final tmp = File('$base/template_variables.json.tmp');
+    final encoded = const JsonEncoder.withIndent(
+      '  ',
+    ).convert(variables.map((variable) => variable.toJson()).toList());
+    await tmp.writeAsString(encoded);
+    await tmp.rename(file.path);
   }
 
   /// 原子写入模板列表，保留内置/自定义标记。
