@@ -34,7 +34,9 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
   // 复用 controller 的存储实例，避免测试环境读到真实用户目录。
   StorageService get _storage => widget.controller.storage;
 
-  final TextEditingController _jsonController = TextEditingController();
+  /// 与「路由与 DNS · 路由编辑」共用的配置草稿。
+  TextEditingController get _jsonController =>
+      widget.controller.templateConfig.controller;
   final TextEditingController _hostController =
       TextEditingController(text: '192.168.31.1');
   final TextEditingController _userController =
@@ -71,7 +73,6 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
   @override
   void dispose() {
     _copyResetTimer?.cancel();
-    _jsonController.dispose();
     _hostController.dispose();
     _userController.dispose();
     _passwordController.dispose();
@@ -87,11 +88,24 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
       final settings = await _storage.loadDeploySettings();
       if (!mounted) return;
       _templates = templates;
-      _selectedTemplateId = templates.isNotEmpty ? templates.first.id : null;
-      // 进入页面即渲染一次预览，用户不用先点「生成配置」。
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _generateConfig(silent: true);
-      });
+      final draft = widget.controller.templateConfig;
+      final draftTemplateId = draft.selectedTemplateId;
+      final hasDraft = draft.hasConfig;
+      _selectedTemplateId = hasDraft &&
+              templates.any((template) => template.id == draftTemplateId)
+          ? draftTemplateId
+          : (templates.isNotEmpty ? templates.first.id : null);
+      // 进入页面即渲染一次预览，用户不用先点「生成配置」；
+      // 但已有草稿（可能已在路由页编辑过）时不覆盖，并恢复上次的生成摘要。
+      if (hasDraft) {
+        _nodeCount = draft.nodeCount;
+        _groupTags = draft.groupTags;
+        _warnings = draft.warnings;
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _generateConfig(silent: true);
+        });
+      }
       _hostController.text = settings.host;
       _userController.text = settings.user;
       _passwordController.text = settings.password;
@@ -172,6 +186,11 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
         groups: _buildGroups(profile),
       );
       _jsonController.text = result.configJson;
+      final draft = widget.controller.templateConfig;
+      draft.selectedTemplateId = template.id;
+      draft.nodeCount = result.nodeCount;
+      draft.groupTags = List<String>.from(result.groupTags);
+      draft.warnings = List<String>.from(result.warnings);
       if (!mounted) return;
       setState(() {
         _nodeCount = result.nodeCount;
@@ -252,7 +271,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
 
   void _clearJson() {
     setState(() {
-      _jsonController.clear();
+      widget.controller.templateConfig.reset();
       _nodeCount = 0;
       _groupTags = const [];
       _warnings = const [];
