@@ -377,7 +377,8 @@ void main() {
     final result = synthesizer.synthesize(
       template: template,
       profile: _profile([_node('hk-01')]),
-      settings: settings,
+      // 入站由 App 设置统一覆盖，开启 TUN 才能校验旧字段归一化后的结果。
+      settings: const AppSettings(tunEnabled: true),
     );
     final config = _config(result);
     final dns = config['dns'] as Map<String, dynamic>;
@@ -397,7 +398,7 @@ void main() {
     expect((remote['tls'] as Map)['server_name'], '1.0.0.1');
     expect(nodeDns['domain_resolver'], 'local');
     expect(dnsRules.any((rule) => rule['server'] == 'nodedns'), isTrue);
-    expect(tun['address'], ['172.19.0.1/30']);
+    expect(tun['address'], contains('172.19.0.1/30'));
     expect(
       result.warnings.any((warning) => warning.contains('旧格式归一化')),
       isTrue,

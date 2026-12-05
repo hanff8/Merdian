@@ -197,7 +197,7 @@ void main() {
       final servers =
           ((_build()['dns'] as Map)['servers'] as List).cast<Map>();
       final tags = servers.map((s) => s['tag']).toList();
-      expect(tags, contains('dns-cn'));
+      expect(tags, contains('dns-direct'));
       expect(tags, contains('dns-remote'));
       expect(tags, contains('dns-local'));
     });
@@ -236,6 +236,9 @@ void main() {
       );
       final m = jsonDecode(cfg) as Map<String, dynamic>;
       expect(m.containsKey('dns'), isFalse);
+      // DNS 关闭后 route 不能再引用 dns-direct，否则内核校验失败。
+      final route = m['route'] as Map;
+      expect(route.containsKey('default_domain_resolver'), isFalse);
     });
   });
 

@@ -4,15 +4,34 @@ import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
 import '../models/proxy_node.dart';
 import 'builtin_template.dart';
-import 'dns_route_builder.dart';
+import 'config_policy.dart';
+import 'subscribe_template.dart';
+import 'subscribe_template_synthesizer.dart';
 
+/// 运行时配置的唯一合成入口。
+///
+/// 所有需要「当前生效配置」的地方（运行核心、订阅页的「检视运行配置」、
+/// 模板预览/部署）都应经过这里，保证展示的配置与应用设置始终一致。
 class ConfigSynthesizer {
   static const JsonEncoder _prettyEncoder = JsonEncoder.withIndent('  ');
 
   static String synthesize({
     required ProfileEntry profile,
     required AppSettings settings,
+    SubscribeTemplate? template,
+    Map<String, List<ProxyNode>> groups = const {},
   }) {
+    // 任务 1：模板生成的配置可以成为运行配置。传入模板时与模板页使用
+    // 同一个合成器，再叠加主机级设置，避免「预览 / 部署 / 运行」三份配置
+    // 各说各话。
+    if (template != null) {
+      return synthesizeTemplate(
+        template: template,
+        profile: profile,
+        settings: settings,
+        groups: groups,
+      ).configJson;
+    }
     if (profile.hasRawJson) {
       return _patchRawConfig(profile.rawSingBoxJson!, settings);
     }
@@ -23,6 +42,26 @@ class ConfigSynthesizer {
     }
     final map = buildConfigMap(profile: profile, settings: settings);
     return _prettyEncoder.convert(map);
+  }
+
+  /// 按订阅模板生成配置，并应用当前设置。
+  ///
+  /// 模板页预览、导入运行配置、OpenWrt 部署都使用该入口，确保生成的
+  /// JSON 与运行时完全一致。
+  static TemplateSynthesizeResult synthesizeTemplate({
+    required SubscribeTemplate template,
+    required ProfileEntry profile,
+    required AppSettings settings,
+    Map<String, List<ProxyNode>> groups = const {},
+  }) {
+    // 模板合成器内部已应用设置覆盖（见 SubscribeTemplateSynthesizer），
+    // 这里只作为运行配置的统一入口转发，保证模板页与核心加载的是同一份。
+    return SubscribeTemplateSynthesizer().synthesize(
+      template: template,
+      profile: profile,
+      settings: settings,
+      groups: groups,
+    );
   }
 
   static Map<String, dynamic> buildConfigMap({
@@ -77,23 +116,16 @@ class ConfigSynthesizer {
       },
     ];
 
-    final inbounds = <Map<String, dynamic>>[
-      {
-        'type': 'mixed',
-        'tag': 'mixed-in',
-        'listen': settings.allowLan ? '0.0.0.0' : '127.0.0.1',
-        'listen_port': settings.mixedPort,
-      },
-      if (settings.tunEnabled) _tunInbound(settings),
-    ];
+    final inbounds = buildAppInbounds(settings);
 
     final dnsServers = <Map<String, dynamic>>[
-      _buildDnsServer(
+      buildDnsServer(
         spec: settings.directDns,
         tag: 'dns-direct',
+        detour: 'direct',
       ),
       if (hasNodes)
-        _buildDnsServer(
+        buildDnsServer(
           spec: settings.remoteDns,
           tag: 'dns-remote',
           detour: 'proxy',
@@ -105,57 +137,25 @@ class ConfigSynthesizer {
       },
     ];
 
-    // DNS rules are driven by the structured `settings.dnsRules`. We prepend a
-    // clash_mode based base rule so that the Clash switch (rule/global/direct)
-    // still steers DNS before the user-ordered rules apply.
+    // DNS 规则由设置（结构化 dnsRules + 绕过开关）驱动，这里只补
+    // Clash 模式前缀，保证模式切换先于用户规则生效。
     final dnsRules = <Map<String, dynamic>>[
-      {
-        'clash_mode': 'direct',
-        'server': 'dns-direct',
-      },
-      if (hasNodes)
-        {
-          'clash_mode': 'global',
-          'server': 'dns-remote',
-        },
-      ...buildDnsRules(settings.dnsRules),
+      ...dnsRulePrelude(settings, hasNodes: hasNodes),
+      ...userDnsRules(settings),
     ];
 
     // Route rules. Order matters — most-specific first, catch-all last:
     //   sniff → hijack-dns → ip_is_private→direct → clash_mode direct→direct
     //   → clash_mode global→proxy → user route rules → final.
     //
-    // The user route rules (default: private-direct, CN-domain-direct) provide
-    // the real rule-based split so that in `rule` mode only overseas traffic
-    // falls through to `route.final` (proxy) — previously every unmatched flow
-    // hit proxy, which made "rule mode" behave like a global proxy.
+    // 与分组增强模板共用同一套前缀/用户规则，设置改动在两种模式下一致。
     final routeRules = <Map<String, dynamic>>[
-      {
-        'action': 'sniff',
-      },
-      {
-        'protocol': 'dns',
-        'action': 'hijack-dns',
-      },
-      {
-        'ip_is_private': true,
-        'outbound': 'direct',
-      },
-      {
-        'clash_mode': 'direct',
-        'outbound': 'direct',
-      },
-      {
-        'clash_mode': 'global',
-        'outbound': 'proxy',
-      },
-      ...buildRouteRules(settings.routeRules),
+      ...routeRulePrelude(settings, hasNodes: hasNodes),
+      ...userRouteRules(settings),
     ];
 
-    final dnsFinal = hasNodes ? settings.dnsFinal : 'dns-direct';
-    final routeFinal = settings.routingMode == RoutingMode.direct
-        ? 'direct'
-        : settings.routeFinal;
+    final dnsFinal = effectiveDnsFinal(settings, hasNodes: hasNodes);
+    final routeFinal = effectiveRouteFinal(settings);
 
     return {
       'log': {
@@ -176,16 +176,13 @@ class ConfigSynthesizer {
       'outbounds': outbounds,
       'route': {
         'auto_detect_interface': settings.routeAutoDetectInterface,
-        'default_domain_resolver': 'dns-direct',
+        // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
+        if (settings.dnsEnabled) 'default_domain_resolver': 'dns-direct',
         'rules': routeRules,
         'final': routeFinal,
       },
       'experimental': {
-        'clash_api': {
-          'external_controller': settings.clashApiAddress,
-          'secret': settings.clashApiSecret,
-          'default_mode': settings.routingMode.apiValue,
-        },
+        'clash_api': clashApiSettings(settings),
       },
     };
   }
@@ -208,111 +205,14 @@ class ConfigSynthesizer {
           .toList();
     }
 
-    final experimental = root['experimental'] is Map
-        ? Map<String, dynamic>.from(root['experimental'] as Map)
-        : <String, dynamic>{};
-    final clashApi = experimental['clash_api'] is Map
-        ? Map<String, dynamic>.from(experimental['clash_api'] as Map)
-        : <String, dynamic>{};
-
-    clashApi['external_controller'] = settings.clashApiAddress;
-    clashApi['secret'] = settings.clashApiSecret;
-    clashApi['default_mode'] ??= settings.routingMode.apiValue;
-    experimental['clash_api'] = clashApi;
-    root['experimental'] = experimental;
-
-    final inbounds = <Map<String, dynamic>>[
-      if (root['inbounds'] is List)
-        ...(root['inbounds'] as List).whereType<Map>().map(
-              (item) => Map<String, dynamic>.from(item),
-            ),
-    ];
-    inbounds.removeWhere((item) => item['type'] == 'tun');
-    if (settings.tunEnabled) inbounds.add(_tunInbound(settings));
-    root['inbounds'] = inbounds;
-
-    return _prettyEncoder.convert(root);
-  }
-
-  static Map<String, dynamic> _tunInbound(AppSettings settings) {
-    return {
-      'type': 'tun',
-      'tag': 'tun-in',
-      'address': const [
-        '172.19.0.1/30',
-        'fdfe:dcba:9876::1/126',
-      ],
-      'mtu': settings.tunMtu,
-      'auto_route': true,
-      'strict_route': settings.tunStrictRoute,
-      'stack': settings.tunStack.value,
-    };
-  }
-
-  static Map<String, dynamic> _buildDnsServer({
-    required String spec,
-    required String tag,
-    String? detour,
-    String? domainResolver,
-  }) {
-    final trimmed = spec.trim();
-    if (trimmed.toLowerCase().startsWith('https://')) {
-      final uri = Uri.parse(trimmed);
-      final serverHost = uri.host.isEmpty ? '1.1.1.1' : uri.host;
-      final isIp = _looksLikeIp(serverHost);
-      return {
-        'type': 'https',
-        'tag': tag,
-        'server': serverHost,
-        if (uri.hasPort) 'server_port': uri.port,
-        if (uri.path.isNotEmpty && uri.path != '/') 'path': uri.path,
-        'tls': {
-          'enabled': true,
-          'server_name': serverHost,
-        },
-        'detour': ?detour,
-        if (!isIp && domainResolver != null) 'domain_resolver': domainResolver,
-      };
-    }
-
-    if (trimmed.toLowerCase().startsWith('tls://')) {
-      final uri = Uri.parse(trimmed);
-      final serverHost = uri.host.isEmpty ? '1.1.1.1' : uri.host;
-      final isIp = _looksLikeIp(serverHost);
-      return {
-        'type': 'tls',
-        'tag': tag,
-        'server': serverHost,
-        if (uri.hasPort) 'server_port': uri.port,
-        'tls': {
-          'enabled': true,
-          'server_name': serverHost,
-        },
-        'detour': ?detour,
-        if (!isIp && domainResolver != null) 'domain_resolver': domainResolver,
-      };
-    }
-
-    final cleanHost = trimmed
-        .replaceFirst(RegExp(r'^udp://', caseSensitive: false), '')
-        .trim();
-    final parts = cleanHost.split(':');
-    final host = parts.first.isEmpty ? '223.5.5.5' : parts.first;
-    final port = parts.length == 2 ? int.tryParse(parts[1]) : null;
-    final isIp = _looksLikeIp(host);
-
-    return {
-      'type': 'udp',
-      'tag': tag,
-      'server': host,
-      if (port != null && port > 0) 'server_port': port,
-      'detour': ?detour,
-      if (!isIp && domainResolver != null) 'domain_resolver': domainResolver,
-    };
-  }
-
-  static bool _looksLikeIp(String host) {
-    final ipv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
-    return ipv4.hasMatch(host) || host.contains(':');
+    // 原生 JSON 也跟随 App 设置：日志级别、Mixed/TUN 入站、Clash API、
+    // DNS/路由的最终出口与用户规则。这样「检视运行配置」与核心实际加载
+    // 的配置一致，而不再是两份互不相干的 JSON。
+    final patched = applySettingsOverlay(
+      root,
+      settings,
+      origin: ConfigOrigin.raw,
+    );
+    return _prettyEncoder.convert(patched);
   }
 }

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'builtin_template.dart';
+import 'config_policy.dart';
 import 'subscribe_template.dart';
 import '../models/app_settings.dart';
 import '../models/profile_entry.dart';
@@ -280,8 +281,16 @@ class SubscribeTemplateSynthesizer {
       );
     }
 
+    // 模板只负责出站拓扑；日志、入站、Clash 控制面、DNS/路由的设置项
+    // 由 App 设置统一覆盖，保证模板预览 / 部署 / 运行三份配置一致。
+    final patched = applySettingsOverlay(
+      root,
+      settings,
+      origin: ConfigOrigin.template,
+    );
+
     return TemplateSynthesizeResult(
-      configJson: _encoder.convert(root),
+      configJson: _encoder.convert(patched),
       nodeCount: appendedTags.length,
       groupTags: groupTags,
       warnings: warnings,
