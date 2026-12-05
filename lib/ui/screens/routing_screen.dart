@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
+import '../../core/config/config_importer.dart';
 import '../../core/config/dns_route_builder.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
@@ -342,27 +345,50 @@ class _RoutingScreenState extends State<RoutingScreen>
             ),
             const SizedBox(height: 10),
             _ReadOnlyField(
-              label: '远程代理 DNS',
-              value: s.remoteDns,
+              label: '远程代理 DNS（生成配置）',
+              value: _dnsAddressFor(s.effectiveDnsRemoteServerTag, s.remoteDns),
               muted: locked,
             ),
             const SizedBox(height: 10),
             _ReadOnlyField(
-              label: '国内直连 DNS',
-              value: s.directDns,
+              label: '国内直连 DNS（生成配置）',
+              value: _dnsAddressFor(s.effectiveDnsDirectServerTag, s.directDns),
               muted: locked,
             ),
             const SizedBox(height: 10),
             Text(
-              locked
-                  ? '远程 / 直连 DNS 服务器地址取自当前配置文件。'
-                  : '远程 / 直连 DNS 服务器地址在「核心设置 · DNS 解析与连通性探测」中修改。',
+              '这两项只影响由 App 生成的配置。导入的 JSON / 模板配置自带 DNS 服务器，'
+              '应用时不会覆盖你在这里填的值，运行时以配置文件为准。',
               style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
             ),
           ],
         ),
       ],
     );
+  }
+
+  /// 「远程 / 直连 DNS」字段该显示的地址。
+  ///
+  /// 生成配置模式：直接显示设置里的 [fallback]（`remoteDns` / `directDns`），
+  /// 这两个值就是生成配置的输入。
+  ///
+  /// 混合模式：运行时 DNS 来自导入的配置文件，设置里的值根本不生效，显示它
+  /// 就是误导。改为从当前生效配置里按真实 tag 回读服务器地址，找不到就交给
+  /// [_ReadOnlyField] 显示「—」。
+  String _dnsAddressFor(String tag, String fallback) {
+    if (!_isHybrid) return fallback;
+    final raw = widget.controller.buildActiveConfigJson();
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return '';
+      return dnsServerAddressForTag(
+            Map<String, dynamic>.from(decoded),
+            tag,
+          ) ??
+          '';
+    } on FormatException {
+      return '';
+    }
   }
 
   /// 最终 DNS 出口的候选值：三个角色真实生效的 tag，外加当前值本身。

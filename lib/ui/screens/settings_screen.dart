@@ -514,28 +514,44 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'DNS 解析与连通性探测',
             icon: Icons.dns_outlined,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _remoteDnsCtrl,
-                      focusNode: _focusOf(_remoteDnsCtrl),
-                      decoration: const InputDecoration(
-                        labelText: '远程代理 DNS (支持 https://, tls://, udp)',
-                      ),
+              // 两个 DNS 输入框并排时，窄屏下标签会被截断，「（仅影响生成
+              // 配置）」这种关键说明恰好是被截掉的那半句，所以窄屏改为上下
+              // 排列。协议前缀提示移到 helperText，避免和标签抢同一行。
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final remote = TextField(
+                    controller: _remoteDnsCtrl,
+                    focusNode: _focusOf(_remoteDnsCtrl),
+                    decoration: const InputDecoration(
+                      labelText: '远程代理 DNS（仅影响生成配置）',
+                      helperText: '支持 https://, tls://, udp',
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextField(
-                      controller: _directDnsCtrl,
-                      focusNode: _focusOf(_directDnsCtrl),
-                      decoration: const InputDecoration(
-                        labelText: '国内直连 DNS',
-                      ),
+                  );
+                  final direct = TextField(
+                    controller: _directDnsCtrl,
+                    focusNode: _focusOf(_directDnsCtrl),
+                    decoration: const InputDecoration(
+                      labelText: '国内直连 DNS（仅影响生成配置）',
                     ),
-                  ),
-                ],
+                  );
+                  if (constraints.maxWidth < 620) {
+                    return Column(
+                      children: [
+                        remote,
+                        const SizedBox(height: 10),
+                        direct,
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(child: remote),
+                      const SizedBox(width: 12),
+                      Expanded(child: direct),
+                    ],
+                  );
+                },
               ),
               const SizedBox(height: 10),
               Row(

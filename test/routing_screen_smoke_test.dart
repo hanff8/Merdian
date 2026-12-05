@@ -292,6 +292,54 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  Future<void> pumpDnsSettings(
+    WidgetTester tester,
+    AppController controller,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // 「DNS 设置」是第一个页签，默认就在前台。
+  }
+
+  testWidgets('混合模式下 DNS 地址显示配置文件里的实际 server，而非设置值',
+      (tester) async {
+    final controller = _unsupportedController;
+    await pumpDnsSettings(tester, controller);
+
+    // 标签如实说明这两项属于「生成配置」。
+    expect(find.text('远程代理 DNS（生成配置）'), findsOneWidget);
+    expect(find.text('国内直连 DNS（生成配置）'), findsOneWidget);
+
+    // 配置里有 dns-direct = 223.5.5.5，直连显示它。
+    expect(find.text('223.5.5.5'), findsOneWidget);
+    // 配置里没有 dns-remote，设置里的默认值不该被当成「实际生效」展示。
+    expect(find.text(controller.settings.remoteDns), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('生成配置模式下 DNS 地址仍显示设置里的值', (tester) async {
+    final controller = _overrideController;
+    expect(controller.settings.overrideProfileDnsRoute, isTrue);
+    await pumpDnsSettings(tester, controller);
+
+    // 非混合模式：这两项就是生成配置的输入，显示设置值。
+    expect(find.text(controller.settings.remoteDns), findsOneWidget);
+    expect(find.text(controller.settings.directDns), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('打开「覆盖原配置」后「最终出站」下拉可编辑', (tester) async {
     final controller = _overrideController;
     expect(controller.settings.overrideProfileDnsRoute, isTrue);
