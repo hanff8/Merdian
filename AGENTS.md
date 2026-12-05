@@ -129,6 +129,9 @@ bash scripts/build_android.sh --aab        # release AAB
 
 # Windows：便携 ZIP + 可选 Inno Setup EXE / WiX MSI
 bash scripts/package_windows.sh --require-core --with-substore
+
+# 推送后自动打包（推荐日常入口，见 7.1）
+bash scripts/push_and_package.sh
 ```
 
 `build_android.sh` 默认使用 `MERDIAN_DEV_ENV=/e/MyDevEnv`（Flutter、Android SDK、Gradle 缓存）。可用环境变量覆盖 `GRADLE_USER_HOME`、`ANDROID_HOME`、`JAVA_HOME`、`FLUTTER_BIN`。
@@ -171,7 +174,7 @@ lib/
     ├── widgets/                       通用组件、流量图、信号链路卡、端口冲突对话框
     └── theme/                         MerdianColors 亮/暗双主题、等宽数字样式
 
-scripts/                               构建与打包（build_core / ci_patch_gomobile / build_android / package_windows）
+scripts/                               构建与打包（build_core / ci_patch_gomobile / build_android / package_windows / push_and_package）
 tool/                                  开发辅助：ffi_smoke.dart、verify_real_profile.dart、内嵌 Sub-Store 资源
 test/                                  领域单测、Widget 测试、Golden 视觉回归
 docs/                                  分组模板说明与完整示例
@@ -347,6 +350,34 @@ flutter test test/core_domain_test.dart test/builtin_template_test.dart test/rou
 - 不要提交密钥、订阅链接、`deploy_settings.json`、Sub-Store 数据或任何本地运行时文件。
 - 除非用户明确要求，不要 force-push，不要改写共享分支历史。
 - 行为、命令或架构约束变化时，同步更新 `README.md` / `docs/` / 本文件。
+
+### 7.1 推送与打包
+
+**每次推送后必须打包**，用一条命令完成，不要手工敲 `git push` 再分别跑两个打包脚本：
+
+```bash
+bash scripts/push_and_package.sh                  # 默认：Windows + Android
+bash scripts/push_and_package.sh --windows-only
+bash scripts/push_and_package.sh --android-only
+bash scripts/push_and_package.sh --force          # 无新提交/仅文档变更也打包
+bash scripts/push_and_package.sh --dry-run        # 只打印步骤，不推送不构建
+```
+
+规则：
+
+- **工作区必须干净**。不干净直接中止——否则包里的 commit 和实际代码对不上。
+- **纯文档提交自动跳过打包**：只改了 `*.md`、`docs/**`、`LICENSE`、`.gitignore` 这类路径的提交只 push，不构建。要强制打包加 `--force`。
+- **没有新提交时**（`main` 与 `origin/main` 一致）直接退出 0；要补打包加 `--force`。
+- **落后或分叉时中止**，脚本不做自动 merge/rebase，交给人处理。
+- **绝不 force-push**。push 用 `git push <remote> <branch>:<远端分支>`，远端与分支名取自 upstream 配置（worktree 里的临时分支通常 track 着 `origin/main`，按同名推会凭空造出远端分支）。
+
+打包细节：
+
+- 产物落在 `dist/windows/`（`Merdian-windows-x64-portable.zip`、`Merdian-setup.exe`、`manifest.txt`）和 `dist/android/`（`Merdian-android-release.apk`）。**`dist/` 不入库**。
+- Windows 默认 `--skip-core --with-substore`，复用已构建的 `native/windows/boxcore.dll`，不重编 Go。**只有 `core/**` 有改动时才需要重编内核**；脚本会自动检测并改用 `--with-core`。
+- Android 依赖 `android/app/libs/boxcore.aar`（gomobile 产物，不入库）。缺失时脚本会先跑 `bash scripts/ci_patch_gomobile.sh && bash scripts/build_core.sh android` 再 `bash scripts/build_android.sh --release`。
+- **MSI 当前出不了**：`windows/packaging/Merdian.wxs` 是 WiX v3 语法，本机只有 WiX v6。要出 MSI 需装 WiX Toolset v3.14 并把 `WIX_BIN` 指到它的 `bin/`。这是已知限制，不要改 `.wxs` 去迁就 v6。
+- 脚本结束前会校验 `dist/` 下产物的 mtime 必须是本次运行产生的，并比对 `manifest.txt` 的 `commit:` 与当前 HEAD，防止把旧包当成本次结果报出去。
 
 ---
 
