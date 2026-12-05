@@ -294,8 +294,10 @@ class AppController extends ChangeNotifier {
     );
 
     _syncSubstoreSettings();
-    if (_settings.substoreEnabled && _settings.substoreAutoStart) {
-      unawaited(_substore.start());
+    // 「开机自动启动」不再依赖 substoreEnabled：那个字段现在是运行时状态
+    // （服务是否在跑），应用刚起来时必然是 false。
+    if (_settings.substoreAutoStart) {
+      unawaited(_startSubstoreFromAutoStart());
     }
 
     _initialized = true;
@@ -315,14 +317,34 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// 把「服务是否在跑」写回 [AppSettings.substoreEnabled]。
+  ///
+  /// 这个字段以前从来没有写入点，恒为 false，于是 [applySubstoreSettings]
+  /// 里「原来在跑就重启」的分支永远不成立：改完端口服务停了就不再起来。
+  /// 现在它是运行时状态，由启动 / 停止成功与否直接决定。
+  Future<void> _setSubstoreEnabled(bool enabled) async {
+    if (_settings.substoreEnabled == enabled) return;
+    _settings = _settings.copyWith(substoreEnabled: enabled);
+    await _storage.saveSettings(_settings);
+  }
+
+  /// 开机自动拉起：启动成功后再把运行标记写回设置。
+  Future<void> _startSubstoreFromAutoStart() async {
+    await _substore.start();
+    await _setSubstoreEnabled(_substore.isRunning);
+    notifyListeners();
+  }
+
   /// 设置变更后重启/应用 Sub-Store 服务。
   Future<void> applySubstoreSettings() async {
+    // 以真实运行状态为准，不看那个可能过期的设置字段。
     final wasRunning = _substore.isRunning;
     await _substore.stop();
     _syncSubstoreSettings();
-    if (_settings.substoreEnabled && wasRunning) {
+    if (wasRunning) {
       await _substore.start();
     }
+    await _setSubstoreEnabled(_substore.isRunning);
     notifyListeners();
   }
 
@@ -334,11 +356,13 @@ class AppController extends ChangeNotifier {
     required String nodeBinary,
     required int port,
     required String dataDir,
+    bool? autoStart,
   }) async {
     _settings = _settings.copyWith(
       substoreNodeBinary: nodeBinary.trim(),
       substorePort: port,
       substoreDataDir: dataDir.trim(),
+      substoreAutoStart: autoStart,
     );
     await _storage.saveSettings(_settings);
     await applySubstoreSettings();
@@ -348,17 +372,20 @@ class AppController extends ChangeNotifier {
   Future<void> startSubstore() async {
     _syncSubstoreSettings();
     await _substore.start();
+    await _setSubstoreEnabled(_substore.isRunning);
     notifyListeners();
   }
 
   Future<void> stopSubstore() async {
     await _substore.stop();
+    await _setSubstoreEnabled(false);
     notifyListeners();
   }
 
   Future<void> restartSubstore() async {
     _syncSubstoreSettings();
     await _substore.restart();
+    await _setSubstoreEnabled(_substore.isRunning);
     notifyListeners();
   }
 

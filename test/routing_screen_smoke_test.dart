@@ -15,6 +15,9 @@ import 'package:merdian/ui/theme/merdian_theme.dart';
 /// 必须在 setUpAll 里建：`testWidgets` 的 fake-async 不会推进真实文件 IO。
 late AppController _unsupportedController;
 
+/// 同一份带原生 JSON 的配置，但已打开「覆盖原配置」——用于验证下拉可编辑。
+late AppController _overrideController;
+
 void main() {
   setUpAll(() async {
     final dir = Directory(
@@ -67,9 +70,28 @@ void main() {
     await storage.saveActiveProfileId('raw');
     _unsupportedController = AppController(storage: storage);
     await _unsupportedController.initialize();
+
+    // 同一份配置 + 「覆盖原配置」开启：只有这个开关决定是否只读。
+    final overrideDir = Directory(
+      '${Directory.systemTemp.path}/merdian_routing_override',
+    );
+    if (!overrideDir.existsSync()) overrideDir.createSync(recursive: true);
+    final overrideStorage = StorageService(overrideBaseDir: overrideDir.path);
+    await overrideStorage.saveProfiles(await storage.loadProfiles());
+    await overrideStorage.saveActiveProfileId('raw');
+    _overrideController = AppController(storage: overrideStorage);
+    await _overrideController.initialize();
+    // 导入配置会把覆盖开关强制关掉（以配置文件为准），所以要在 initialize
+    // 之后才打开它，模拟用户手动拨开开关。
+    await _overrideController.updateSettings(
+      _overrideController.settings.copyWith(overrideProfileDnsRoute: true),
+    );
   });
 
-  tearDownAll(() => _unsupportedController.dispose());
+  tearDownAll(() {
+    _unsupportedController.dispose();
+    _overrideController.dispose();
+  });
 
   testWidgets('RoutingScreen renders all five tabs without error',
       (tester) async {
@@ -215,6 +237,221 @@ void main() {
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);
+  });
+
+  // -------------------------------------------------------------------------
+  // 混合模式（未覆盖原配置 + 当前配置是导入的原生 JSON）只读
+  // -------------------------------------------------------------------------
+
+  /// 渲染路由页并把「路由策略」页签切到前台。
+  Future<void> pumpRouteStrategy(
+    WidgetTester tester,
+    AppController controller,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('路由策略').first);
+    await tester.pumpAndSettle();
+  }
+
+  /// 「最终出站」下拉是否可交互。
+  bool routeFinalEnabled(WidgetTester tester) {
+    final field = tester.widget<DropdownButtonFormField<String>>(
+      find.byWidgetPredicate(
+        (w) =>
+            w is DropdownButtonFormField<String> &&
+            w.decoration.labelText == '最终出站',
+      ),
+    );
+    return field.onChanged != null;
+  }
+
+  testWidgets('混合模式下「最终出站」下拉只读并提示', (tester) async {
+    // _unsupportedController 的当前配置带 rawSingBoxJson，且默认不覆盖原配置。
+    final controller = _unsupportedController;
+    expect(controller.settings.overrideProfileDnsRoute, isFalse);
+    expect(controller.activeProfile?.hasRawJson, isTrue);
+
+    await pumpRouteStrategy(tester, controller);
+
+    expect(routeFinalEnabled(tester), isFalse);
+    expect(find.textContaining('当前以配置文件为准'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('打开「覆盖原配置」后「最终出站」下拉可编辑', (tester) async {
+    final controller = _overrideController;
+    expect(controller.settings.overrideProfileDnsRoute, isTrue);
+    expect(controller.activeProfile?.hasRawJson, isTrue);
+
+    await pumpRouteStrategy(tester, controller);
+
+    expect(routeFinalEnabled(tester), isTrue);
+    expect(find.textContaining('当前以配置文件为准'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('DNS 规则对话框不再有 geosite 输入框', (tester) async {
+    final controller = AppController(
+      storage: StorageService(overrideBaseDir: '/tmp/merdian-routing-smoke'),
+    );
+    addTearDown(controller.dispose);
+
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('DNS 规则').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新增 DNS 规则'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('geosite'), findsNothing);
+    // 动作只剩「指定服务器」「拒绝解析」两个 chip。
+    expect(find.widgetWithText(ChoiceChip, '指定服务器'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '拒绝解析'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '路由到服务器'), findsNothing);
+    expect(find.widgetWithText(ChoiceChip, '直连'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('路由规则对话框不含 geoip 输入框，动作无「阻断」', (tester) async {
+    final controller = AppController(
+      storage: StorageService(overrideBaseDir: '/tmp/merdian-routing-smoke'),
+    );
+    addTearDown(controller.dispose);
+
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('路由规则').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新增路由规则'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('geoip'), findsNothing);
+    expect(find.widgetWithText(ChoiceChip, '代理'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '直连'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '拒绝'), findsOneWidget);
+    expect(find.widgetWithText(ChoiceChip, '阻断'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('混合模式下 DNS / 路由规则仍展示但不可编辑', (tester) async {
+    final controller = _unsupportedController;
+
+    tester.view.physicalSize = const Size(1200, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('DNS 规则').first);
+    await tester.pumpAndSettle();
+
+    // 规则照常渲染（能看到配置里有什么），但工具栏与卡片操作全部禁用。
+    // 注意 FilledButton.icon / OutlinedButton.icon 返回的是私有子类，
+    // find.byType 匹配不到，这里按 is 判断。
+    expect(find.textContaining('共 '), findsWidgets);
+    final addButton = tester.widget<ButtonStyleButton>(
+      find.ancestor(
+        of: find.text('新增 DNS 规则'),
+        matching: find.byWidgetPredicate(
+          (w) => w is ButtonStyleButton,
+        ),
+      ),
+    );
+    expect(addButton.onPressed, isNull);
+    final restore = tester.widget<ButtonStyleButton>(
+      find.ancestor(
+        of: find.text('恢复默认'),
+        matching: find.byWidgetPredicate(
+          (w) => w is ButtonStyleButton,
+        ),
+      ),
+    );
+    expect(restore.onPressed, isNull);
+    for (final sw in tester.widgetList<Switch>(find.byType(Switch))) {
+      expect(sw.onChanged, isNull);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('360×800 混合模式路由页不溢出', (tester) async {
+    final controller = _unsupportedController;
+
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() {
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: MerdianTheme.build(dark: false),
+        home: Scaffold(body: RoutingScreen(controller: controller)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    for (final tab in const ['DNS 规则', '路由策略', '路由规则']) {
+      // 360 宽时页签条要横向滚动，直接点会落在屏幕外。
+      await tester.ensureVisible(find.text(tab).first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(tab).first, warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets('路由编辑页签共享模板生成的配置草稿', (tester) async {
