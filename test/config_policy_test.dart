@@ -848,6 +848,97 @@ void main() {
     expect(_dnsRules(grouped).map(jsonEncode), contains(jsonEncode(plainDns)));
   });
 
+  group('零节点时 DNS 规则不得指向未生成的服务器', () {
+    // 没有节点时 dns-remote 服务器不会生成，但默认 dnsRules 里有一条
+    // clash_mode=global 的规则指向它。check config 只看结构不报错，
+    // 内核 start 才以
+    // `initialize dns router: dns rule[N]: server not found: dns-remote`
+    // 拒绝整份配置——用户没订阅节点时连直连都起不来。
+    ProfileEntry emptyProfile() => ProfileEntry(
+          id: 'empty',
+          name: 'empty',
+          kind: ProfileKind.builtIn,
+          updatedAt: DateTime(2026, 1, 1),
+        );
+
+    void expectNoDanglingDns(Map<String, dynamic> cfg) {
+      final dns = cfg['dns'] as Map<String, dynamic>;
+      final tags = (dns['servers'] as List)
+          .cast<Map<String, dynamic>>()
+          .map((s) => s['tag'])
+          .toSet();
+      expect(tags, isNot(contains('dns-remote')));
+
+      for (final rule in (dns['rules'] as List).cast<Map<String, dynamic>>()) {
+        final target = rule['server'];
+        if (target is String && target.isNotEmpty) {
+          expect(tags, contains(target),
+              reason: 'DNS 规则指向未生成的服务器 $target: ${jsonEncode(rule)}');
+        }
+      }
+      expect(tags, contains(dns['final']));
+    }
+
+    test('精简合成：默认设置 + 零节点', () {
+      expectNoDanglingDns(
+        _config(ConfigSynthesizer.synthesize(
+          profile: emptyProfile(),
+          settings: const AppSettings(),
+        )),
+      );
+    });
+
+    test('分组模板：默认设置 + 零节点', () {
+      expectNoDanglingDns(
+        _config(BuiltinTemplate.synthesize(
+          profile: emptyProfile(),
+          settings: const AppSettings(),
+        )),
+      );
+    });
+
+    test('自定义 DNS server tag + 零节点：规则跟着改写成真实 tag', () {
+      const settings = AppSettings(
+        dnsRemoteServerTag: '远程DNS',
+        dnsDirectServerTag: '直连DNS',
+        dnsLocalServerTag: '本地DNS',
+        dnsFinal: '直连DNS',
+        bypassLanAndChina: false,
+      );
+      expectNoDanglingDns(
+        _config(ConfigSynthesizer.synthesize(
+          profile: emptyProfile(),
+          settings: settings,
+        )),
+      );
+      expectNoDanglingDns(
+        _config(BuiltinTemplate.synthesize(
+          profile: emptyProfile(),
+          settings: settings,
+        )),
+      );
+    });
+
+    test('有节点时 dns-remote 仍然生成，规则保留', () {
+      final cfg = _config(ConfigSynthesizer.synthesize(
+        profile: _profile(),
+        settings: const AppSettings(),
+      ));
+      final dns = cfg['dns'] as Map<String, dynamic>;
+      final tags = (dns['servers'] as List)
+          .cast<Map<String, dynamic>>()
+          .map((s) => s['tag'])
+          .toSet();
+      expect(tags, contains('dns-remote'));
+      expect(
+        (dns['rules'] as List)
+            .cast<Map<String, dynamic>>()
+            .any((r) => r['server'] == 'dns-remote'),
+        isTrue,
+      );
+    });
+  });
+
   group('DNS detour 不得指向空的 direct 出站', () {
     // sing-box 1.12+ 在启动时拒绝 `detour: direct` 且 direct 出站没有任何
     // 拨号选项的 DNS server（detour to an empty direct outbound makes no sense），

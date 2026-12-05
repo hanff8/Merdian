@@ -169,13 +169,23 @@ class BuiltinTemplate {
 
     // 应用分组域名先于通用规则：保证解锁/原生 IP 判定走远程解析。
     // 通用规则与「路由与 DNS」页中的结构化 dnsRules 完全同源。
+    //
+    // 没有节点时 dns-remote 服务器根本不存在，这里必须整条丢掉指向它的
+    // 规则：内核 start 时会以「initialize dns router: server not found」
+    // 拒绝整份配置，连直连都起不来。
+    final dnsServerTags = <String>{
+      for (final server in dnsServers) server['tag'] as String,
+    };
     final dnsRules = <Map<String, dynamic>>[
       if (hasNodes)
         for (final app in apps)
-          {'domain_suffix': app.domains, 'server': 'dns-remote'},
+          {'domain_suffix': app.domains, 'server': dnsRemoteTag},
       ...dnsRulePrelude(settings, hasNodes: hasNodes),
       ...userDnsRules(settings),
-    ];
+    ].where((rule) {
+      final target = rule['server'];
+      return target is! String || target.isEmpty || dnsServerTags.contains(target);
+    }).toList();
 
     // ---- Route ----------------------------------------------------------
     final routeRules = <Map<String, dynamic>>[
