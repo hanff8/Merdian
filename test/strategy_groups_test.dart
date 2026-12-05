@@ -42,6 +42,7 @@ ProfileEntry _rawProfile({
   required String id,
   required String defaultTag,
   String selectedTag = '',
+  List<Map<String, Object?>>? outbounds,
 }) {
   return ProfileEntry(
     id: id,
@@ -50,23 +51,60 @@ ProfileEntry _rawProfile({
     updatedAt: DateTime(2026, 1, 1),
     selectedOutboundTag: selectedTag,
     rawSingBoxJson: jsonEncode({
-      'outbounds': [
-        {
-          'type': 'selector',
-          'tag': 'proxy',
-          'outbounds': ['a', 'b', 'direct'],
-          'default': defaultTag,
-        },
-        {
-          'type': 'urltest',
-          'tag': 'auto',
-          'outbounds': ['a', 'b'],
-        },
-        {'type': 'direct', 'tag': 'direct'},
-      ],
+      'outbounds': outbounds ??
+          [
+            {
+              'type': 'selector',
+              'tag': 'proxy',
+              'outbounds': ['a', 'b', 'direct'],
+              'default': defaultTag,
+            },
+            {
+              'type': 'urltest',
+              'tag': 'auto',
+              'outbounds': ['a', 'b'],
+            },
+            {'type': 'direct', 'tag': 'direct'},
+          ],
     }),
   );
 }
+
+/// 分组模板新出站模型：app-* → connect/region-*/direct；
+/// connect → auto/region-*/direct；final → connect/auto/region-*/direct；
+/// auto 与 region-* 只含真实节点；不再有 proxy。
+List<Map<String, Object?>> _groupedTemplateOutbounds() => [
+      {
+        'type': 'selector',
+        'tag': 'final',
+        'outbounds': ['connect', 'auto', 'region-hk', 'direct'],
+        'default': 'connect',
+      },
+      {
+        'type': 'selector',
+        'tag': 'connect',
+        'outbounds': ['auto', 'region-hk', 'direct'],
+        'default': 'region-hk',
+      },
+      {
+        'type': 'selector',
+        'tag': 'app-chat',
+        'outbounds': ['connect', 'region-hk', 'direct'],
+      },
+      {
+        'type': 'urltest',
+        'tag': 'auto',
+        'outbounds': ['a', 'b'],
+      },
+      {
+        'type': 'urltest',
+        'tag': 'region-hk',
+        'outbounds': ['a', 'b'],
+      },
+      {'type': 'direct', 'tag': 'direct'},
+      {'type': 'vless', 'tag': 'a'},
+      {'type': 'vless', 'tag': 'b'},
+    ];
 
 ProfileEntry _nodeProfile({String selectedTag = ''}) {
   ProxyNode node(String tag, String server, String type) => ProxyNode(
@@ -341,6 +379,108 @@ void main() {
       final groups = controller.displayGroups;
       expect(groups.single.name, 'custom-group');
       expect(groups.single.all, ['a', 'b']);
+    });
+  });
+
+  group('AppController.currentPrimaryOutboundTag', () {
+    test('分组模板含 connect 时返回 connect 的 now', () async {
+      final controller = await _initController(
+        profiles: [
+          _rawProfile(
+            id: 'grouped-raw',
+            defaultTag: 'region-hk',
+            outbounds: _groupedTemplateOutbounds(),
+          ),
+        ],
+        activeId: 'grouped-raw',
+      );
+
+      expect(
+        controller.displayGroups.map((g) => g.name),
+        containsAll(['connect', 'final', 'app-chat', 'auto', 'region-hk']),
+      );
+      expect(controller.currentPrimaryOutboundTag, 'region-hk');
+    });
+
+    test('只有 proxy 的普通配置仍返回 proxy 的 now', () async {
+      final controller = await _initController(
+        profiles: [_rawProfile(id: 'p1', defaultTag: 'b')],
+        activeId: 'p1',
+      );
+
+      expect(controller.currentPrimaryOutboundTag, 'b');
+    });
+
+    test('connect/proxy/final 都不存在时返回第一组的 now', () async {
+      final controller = await _initController(
+        profiles: [
+          _rawProfile(
+            id: 'first-group',
+            defaultTag: '',
+            outbounds: [
+              {
+                'type': 'selector',
+                'tag': 'custom',
+                'outbounds': ['a', 'b'],
+                'default': 'b',
+              },
+              {
+                'type': 'selector',
+                'tag': 'final',
+                'outbounds': ['a'],
+              },
+            ],
+          ),
+        ],
+        activeId: 'first-group',
+      );
+
+      // final 优先级高于第一组 custom。
+      expect(controller.currentPrimaryOutboundTag, 'a');
+    });
+
+    test('没有任何已知组名时回退第一组', () async {
+      final controller = await _initController(
+        profiles: [
+          _rawProfile(
+            id: 'no-known',
+            defaultTag: '',
+            outbounds: [
+              {
+                'type': 'selector',
+                'tag': 'custom',
+                'outbounds': ['a', 'b'],
+                'default': 'b',
+              },
+            ],
+          ),
+        ],
+        activeId: 'no-known',
+      );
+
+      expect(controller.currentPrimaryOutboundTag, 'b');
+    });
+  });
+
+  group('AppController.selectOutbound 写回 profile', () {
+    test("groupName == 'connect' 时也更新 selectedOutboundTag", () async {
+      final controller = await _initController(
+        profiles: [
+          _rawProfile(
+            id: 'grouped-raw',
+            defaultTag: 'region-hk',
+            outbounds: _groupedTemplateOutbounds(),
+          ),
+        ],
+        activeId: 'grouped-raw',
+      );
+
+      await controller.selectOutbound(
+        groupName: 'connect',
+        outboundTag: 'auto',
+      );
+
+      expect(controller.activeProfile?.selectedOutboundTag, 'auto');
     });
   });
 }

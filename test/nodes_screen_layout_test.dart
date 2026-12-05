@@ -18,14 +18,14 @@ import 'package:merdian/ui/theme/merdian_theme.dart';
 /// 注入临时目录 + 外部进程引擎，未连接时 `displayGroups` 从当前生效配置
 /// 推导 selector / urltest。
 
-Future<AppController> _initController(String name) async {
+Future<AppController> _initController(String name, {ProfileEntry? profile}) async {
   final dir = Directory.systemTemp.createTempSync('merdian_nodes_layout_$name');
   final storage = StorageService(overrideBaseDir: dir.path);
   await storage.saveSettings(
     const AppSettings(enginePreference: EngineDriverPreference.externalProcess),
   );
-  await storage.saveProfiles([_rawProfile()]);
-  await storage.saveActiveProfileId('raw-groups');
+  await storage.saveProfiles([profile ?? _rawProfile()]);
+  await storage.saveActiveProfileId(profile?.id ?? 'raw-groups');
 
   final controller = AppController(
     storage: StorageService(overrideBaseDir: dir.path),
@@ -82,6 +82,46 @@ ProfileEntry _rawProfile() {
   );
 }
 
+/// 分组模板 raw 配置：final → connect/auto/region-*；connect 是主出站组，
+/// 没有 proxy。默认展开应落在 connect 上。
+ProfileEntry _connectProfile() {
+  return ProfileEntry(
+    id: 'connect-groups',
+    name: 'connect-groups',
+    kind: ProfileKind.localConfig,
+    updatedAt: DateTime(2026, 12, 5),
+    rawSingBoxJson: jsonEncode({
+      'outbounds': [
+        {
+          'type': 'selector',
+          'tag': 'final',
+          'outbounds': ['connect', 'auto', 'region-hk', 'direct'],
+          'default': 'connect',
+        },
+        {
+          'type': 'selector',
+          'tag': 'connect',
+          'outbounds': ['auto', 'region-hk', 'direct'],
+          'default': 'auto',
+        },
+        {
+          'type': 'urltest',
+          'tag': 'auto',
+          'outbounds': ['a', 'b'],
+        },
+        {
+          'type': 'urltest',
+          'tag': 'region-hk',
+          'outbounds': ['a', 'b'],
+        },
+        {'type': 'direct', 'tag': 'direct'},
+        {'type': 'vless', 'tag': 'a', 'server': 'a.example.net'},
+        {'type': 'trojan', 'tag': 'b', 'server': 'b.example.net'},
+      ],
+    }),
+  );
+}
+
 Future<void> _pumpScreen(WidgetTester tester, AppController controller) async {
   tester.view.physicalSize = const Size(1440, 900);
   tester.view.devicePixelRatio = 1;
@@ -111,11 +151,45 @@ void main() {
   late AppController layoutController;
   late AppController selectController;
   late AppController urlTestController;
+  late AppController connectController;
 
   setUpAll(() async {
     layoutController = await _initController('layout');
     selectController = await _initController('select');
     urlTestController = await _initController('urltest');
+    connectController = await _initController(
+      'connect',
+      profile: _connectProfile(),
+    );
+  });
+
+  testWidgets('组列表含 connect 时默认展开 connect 而非第一组 final', (tester) async {
+    await _pumpScreen(tester, connectController);
+
+    expect(find.byKey(const ValueKey('group-card-connect')), findsOneWidget);
+    expect(find.byKey(const ValueKey('group-card-final')), findsOneWidget);
+
+    // connect 的 now 来自 default: auto。
+    final now = tester.widget<Text>(
+      find.byKey(const ValueKey('group-now-connect')),
+    );
+    expect(now.data, 'auto');
+
+    // connect 展开：成员 auto/region-hk/direct 可见。
+    expect(find.byKey(const ValueKey('member-connect-auto')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('member-connect-region-hk')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('member-connect-direct')),
+      findsOneWidget,
+    );
+    // final 与 auto 未展开。
+    expect(find.byKey(const ValueKey('member-final-connect')), findsNothing);
+    expect(find.byKey(const ValueKey('member-auto-a')), findsNothing);
+
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('渲染组名与类型，默认展开 proxy', (tester) async {

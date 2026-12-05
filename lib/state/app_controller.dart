@@ -494,8 +494,11 @@ class AppController extends ChangeNotifier {
 
   String get currentPrimaryOutboundTag {
     final groups = displayGroups;
-    for (final g in groups) {
-      if (g.name == 'proxy') return g.now;
+    // 分组模板的主出站组是 connect（不再是 proxy），普通配置仍是 proxy。
+    for (final name in const ['connect', 'proxy', 'final']) {
+      for (final g in groups) {
+        if (g.name == name) return g.now;
+      }
     }
     if (groups.isNotEmpty) return groups.first.now;
     return activeProfile?.selectedOutboundTag.isNotEmpty == true
@@ -835,7 +838,9 @@ class AppController extends ChangeNotifier {
     required String groupName,
     required String outboundTag,
   }) async {
-    if (groupName == 'proxy') {
+    // connect（分组模板默认出站组）与 proxy（普通配置）的选择都写回 profile，
+    // 其余组（auto/region-*/app-* 等）只切换运行时，不落盘。
+    if (groupName == 'proxy' || groupName == 'connect') {
       final profile = activeProfile;
       if (profile != null) {
         final updated = profile.copyWith(selectedOutboundTag: outboundTag);

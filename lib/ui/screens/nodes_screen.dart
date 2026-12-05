@@ -32,17 +32,28 @@ class _NodesScreenState extends State<NodesScreen> {
   _NodeSortMode _sortMode = _NodeSortMode.original;
   bool _sortHovered = false;
 
-  /// 展开的组名。默认只展开 `proxy`（没有则展开第一组）。
+  /// 展开的组名。默认优先展开 `connect`（分组模板主出站组），
+  /// 其次 `proxy`，都没有时展开第一组。
   final Set<String> _expandedGroups = <String>{};
   bool _expansionInitialized = false;
 
   /// 组列表是懒加载的（controller 未初始化时为空），所以默认展开要在
   /// 第一次拿到非空组列表时补上，而不是在 initState 里硬编码。
   void _ensureDefaultExpansion(List<ProxyGroup> groups) {
+    // 组列表变化后丢弃已不存在的展开项，避免残留失效状态。
+    if (_expandedGroups.isNotEmpty) {
+      final names = groups.map((g) => g.name).toSet();
+      _expandedGroups.removeWhere((name) => !names.contains(name));
+    }
     if (_expansionInitialized || groups.isEmpty) return;
     _expansionInitialized = true;
-    final hasProxy = groups.any((g) => g.name == 'proxy');
-    _expandedGroups.add(hasProxy ? 'proxy' : groups.first.name);
+    for (final name in const ['connect', 'proxy']) {
+      if (groups.any((g) => g.name == name)) {
+        _expandedGroups.add(name);
+        return;
+      }
+    }
+    _expandedGroups.add(groups.first.name);
   }
 
   bool _matchesQuery(ProxyNode? node, String tag, String query) {
