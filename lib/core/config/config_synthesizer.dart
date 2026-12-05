@@ -118,11 +118,15 @@ class ConfigSynthesizer {
     // DNS / 路由规则由设置（结构化规则 + 绕过开关）驱动，块结构在
     // config_policy 里统一生成；这里只补 Clash 模式前缀，保证模式切换
     // 先于用户规则生效。精简配置的选择器固定叫 proxy，服务器 tag 也完全
-    // 由 App 决定，所以不需要 requireExistingTags 的那层保护。
+    // 由 App 决定；但规则内容来自用户可编辑的 dnsRules，可能指向
+    // dns-remote 之类的服务器。没有节点时该服务器不生成，规则就成了悬空
+    // 引用，内核 start 会以「initialize dns router: server not found」
+    // 拒绝整份配置。所以这里同样要开 requireExistingTags 过滤。
     final dnsBlock = buildGeneratedDnsBlock(
       settings,
       hasNodes: hasNodes,
       proxyTag: logicalProxyTag,
+      requireExistingTags: true,
     );
     final routeBlock = buildGeneratedRouteBlock(
       settings,
