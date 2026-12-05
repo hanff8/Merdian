@@ -37,6 +37,25 @@ class _RoutingScreenState extends State<RoutingScreen>
     '路由编辑',
   ];
 
+  /// 精简合成里「直连」出站的固定 tag；导入配置里的直连出站也统一映射成它。
+  static const String _directOutboundTag = 'direct';
+
+  /// DNS 规则对话框暴露的动作。
+  ///
+  /// `route` / `direct` 在 sing-box 1.12+ 里没有独立语义，`reject` 之外一律
+  /// 归到「指定服务器」，所以界面只留这两条。
+  static const List<DnsRuleAction> _dnsDialogActions = [
+    DnsRuleAction.routeServer,
+    DnsRuleAction.reject,
+  ];
+
+  /// 路由规则对话框暴露的动作（`block` 与 `reject` 等价，不再单独暴露）。
+  static const List<RouteRuleAction> _routeDialogActions = [
+    RouteRuleAction.proxy,
+    RouteRuleAction.direct,
+    RouteRuleAction.reject,
+  ];
+
   late final TabController _tabController;
 
   @override
@@ -52,6 +71,15 @@ class _RoutingScreenState extends State<RoutingScreen>
   }
 
   AppSettings get _settings => widget.controller.settings;
+
+  /// 混合模式：没有打开「覆盖原配置」，而当前生效配置是一份导入的原生 JSON。
+  ///
+  /// 此时运行时配置的 DNS 与路由完全来自配置文件（设置只是它的反向投影），
+  /// 在界面上改设置既不会写进配置文件，也会在下一次应用配置时被覆盖回去。
+  /// 所以最终出口与规则编辑一律只读，只让用户看见配置里到底有什么。
+  bool get _isHybrid =>
+      !_settings.overrideProfileDnsRoute &&
+      (widget.controller.activeProfile?.hasRawJson ?? false);
 
   Future<void> _persist(AppSettings updated) async {
     await widget.controller.updateSettings(updated, reloadCore: true);
@@ -240,9 +268,14 @@ class _RoutingScreenState extends State<RoutingScreen>
   Widget _buildDnsSettingsTab() {
     final mc = context.mc;
     final s = _settings;
+    final locked = _isHybrid;
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
+        if (locked) ...[
+          const _HybridModeNotice(),
+          const SizedBox(height: 12),
+        ],
         _SectionCard(
           title: '原配置的 DNS 与路由',
           children: [
@@ -250,7 +283,7 @@ class _RoutingScreenState extends State<RoutingScreen>
               title: '覆盖原配置的 DNS 与路由',
               subtitle:
                   '开启后运行时配置的 DNS 与路由规则完全由本页设置生成，忽略导入配置文件中的对应部分；'
-                  '关闭时在本页规则之外保留原配置自带的规则',
+                  '关闭时在本页规则之外保留原配置自带的规则。仅对导入的 JSON / 模板配置有效',
               value: s.overrideProfileDnsRoute,
               onChanged: (v) =>
                   _persist(s.copyWith(overrideProfileDnsRoute: v)),
@@ -285,33 +318,45 @@ class _RoutingScreenState extends State<RoutingScreen>
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
-                color: mc.inkPrimary,
+                color: locked ? mc.inkSecondary : mc.inkPrimary,
               ),
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               initialValue: _dnsFinalOrDefault(s.dnsFinal),
               decoration: const InputDecoration(labelText: '最终 DNS 出口'),
-              items: _dnsFinalOptions(s.dnsFinal)
-                  .map((v) => DropdownMenuItem(value: v, child: Text(v)))
+              items: _dnsFinalOptions(s)
+                  .map(
+                    (v) => DropdownMenuItem(
+                      value: v,
+                      child: Text(_dnsFinalLabel(s, v)),
+                    ),
+                  )
                   .toList(),
-              onChanged: (v) {
-                if (v != null) _persist(s.copyWith(dnsFinal: v));
-              },
+              onChanged: locked
+                  ? null
+                  : (v) {
+                      if (v != null) _persist(s.copyWith(dnsFinal: v));
+                    },
             ),
             const SizedBox(height: 10),
             _ReadOnlyField(
               label: '远程代理 DNS',
               value: s.remoteDns,
+              muted: locked,
             ),
             const SizedBox(height: 10),
             _ReadOnlyField(
               label: '国内直连 DNS',
               value: s.directDns,
+              muted: locked,
             ),
             const SizedBox(height: 10),
             Text(
-              '远程 / 直连 DNS 服务器地址在「核心设置 · DNS 解析与连通性探测」中修改。',
+              locked
+                  ? '远程 / 直连 DNS 服务器地址取自当前配置文件。'
+                  : '远程 / 直连 DNS 服务器地址在「核心设置 · DNS 解析与连通性探测」中修改。',
               style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
             ),
           ],
@@ -320,14 +365,34 @@ class _RoutingScreenState extends State<RoutingScreen>
     );
   }
 
-  List<String> _dnsFinalOptions(String current) {
-    const base = ['dns-remote', 'dns-direct', 'dns-local'];
-    if (base.contains(current)) return base;
+  /// 最终 DNS 出口的候选值：三个角色真实生效的 tag，外加当前值本身。
+  ///
+  /// 当前值可能来自导入配置（例如 `final: 'dns-hk'`），不在三个角色里，
+  /// 必须保留它，否则下拉框会显示空白并把设置悄悄改掉。
+  List<String> _dnsFinalOptions(AppSettings s) {
+    final base = <String>{
+      s.effectiveDnsRemoteServerTag,
+      s.effectiveDnsDirectServerTag,
+      s.effectiveDnsLocalServerTag,
+    }.toList(growable: false);
+    final current = s.dnsFinal;
+    if (current.isEmpty || base.contains(current)) return base;
     return [current, ...base];
   }
 
   String _dnsFinalOrDefault(String v) =>
-      v.isEmpty ? 'dns-remote' : v;
+      v.isEmpty ? _settings.effectiveDnsRemoteServerTag : v;
+
+  /// `远程 (dns-remote)` 这种带角色名的文案；非角色 tag 原样显示。
+  String _dnsFinalLabel(AppSettings s, String tag) {
+    final role = switch (tag) {
+      final v when v == s.effectiveDnsRemoteServerTag => '远程',
+      final v when v == s.effectiveDnsDirectServerTag => '直连',
+      final v when v == s.effectiveDnsLocalServerTag => '本地',
+      _ => null,
+    };
+    return role == null ? tag : '$role ($tag)';
+  }
 
   // ---------------------------------------------------------------------------
   // Tab 2: DNS 规则
@@ -337,17 +402,22 @@ class _RoutingScreenState extends State<RoutingScreen>
     final mc = context.mc;
     final rules = _settings.dnsRules;
     final unsupported = widget.controller.unsupportedDnsRules;
+    final locked = _isHybrid;
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
+        if (locked) ...[
+          const _HybridModeNotice(),
+          const SizedBox(height: 12),
+        ],
         if (unsupported.isNotEmpty) ...[
           _UnsupportedRulesNotice(count: unsupported.length),
           const SizedBox(height: 12),
         ],
         _RulesToolbar(
           count: rules.length,
-          onAdd: _addDnsRule,
-          onRestore: _restoreDefaultDnsRules,
+          onAdd: locked ? null : _addDnsRule,
+          onRestore: locked ? null : _restoreDefaultDnsRules,
           addLabel: '新增 DNS 规则',
         ),
         const SizedBox(height: 12),
@@ -359,6 +429,7 @@ class _RoutingScreenState extends State<RoutingScreen>
               title: rules[i].name.isEmpty ? '未命名 DNS 规则' : rules[i].name,
               subtitle: _dnsRuleSummary(rules[i]),
               enabled: rules[i].enabled,
+              locked: locked,
               onToggle: (v) => _toggleDnsRule(rules[i], v),
               onEdit: () => _editDnsRule(rules[i]),
               onDelete: () => _deleteDnsRule(rules[i]),
@@ -397,9 +468,14 @@ class _RoutingScreenState extends State<RoutingScreen>
   Widget _buildRouteStrategyTab() {
     final mc = context.mc;
     final s = _settings;
+    final locked = _isHybrid;
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
+        if (locked) ...[
+          const _HybridModeNotice(),
+          const SizedBox(height: 12),
+        ],
         _SectionCard(
           title: '默认出站策略',
           children: [
@@ -408,24 +484,27 @@ class _RoutingScreenState extends State<RoutingScreen>
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
-                color: mc.inkPrimary,
+                color: locked ? mc.inkSecondary : mc.inkPrimary,
               ),
             ),
             const SizedBox(height: 10),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               initialValue: _routeFinalOrDefault(s.routeFinal),
               decoration: const InputDecoration(labelText: '最终出站'),
-              items: _routeFinalOptions(s.routeFinal)
+              items: _routeFinalOptions(s)
                   .map(
                     (v) => DropdownMenuItem(
                       value: v,
-                      child: Text(_routeFinalLabel(v)),
+                      child: Text(_routeFinalLabel(s, v)),
                     ),
                   )
                   .toList(),
-              onChanged: (v) {
-                if (v != null) _persist(s.copyWith(routeFinal: v));
-              },
+              onChanged: locked
+                  ? null
+                  : (v) {
+                      if (v != null) _persist(s.copyWith(routeFinal: v));
+                    },
             ),
           ],
         ),
@@ -446,23 +525,26 @@ class _RoutingScreenState extends State<RoutingScreen>
     );
   }
 
-  List<String> _routeFinalOptions(String current) {
-    const base = ['proxy', 'direct'];
-    if (base.contains(current)) return base;
+  /// 最终出站的候选值：代理 / 直连两个逻辑出口，外加当前值本身。
+  List<String> _routeFinalOptions(AppSettings s) {
+    final base = <String>[
+      s.effectiveRouteProxyOutboundTag,
+      _directOutboundTag,
+    ];
+    final current = s.routeFinal;
+    if (current.isEmpty || base.contains(current)) {
+      return base.toSet().toList(growable: false);
+    }
     return [current, ...base];
   }
 
-  String _routeFinalOrDefault(String v) => v.isEmpty ? 'proxy' : v;
+  String _routeFinalOrDefault(String v) =>
+      v.isEmpty ? _settings.effectiveRouteProxyOutboundTag : v;
 
-  String _routeFinalLabel(String v) {
-    switch (v) {
-      case 'proxy':
-        return '代理（proxy）';
-      case 'direct':
-        return '直连（direct）';
-      default:
-        return v;
-    }
+  String _routeFinalLabel(AppSettings s, String tag) {
+    if (tag == s.effectiveRouteProxyOutboundTag) return '代理 ($tag)';
+    if (tag == _directOutboundTag) return '直连 ($tag)';
+    return tag;
   }
 
   // ---------------------------------------------------------------------------
@@ -473,17 +555,22 @@ class _RoutingScreenState extends State<RoutingScreen>
     final mc = context.mc;
     final rules = _settings.routeRules;
     final unsupported = widget.controller.unsupportedRouteRules;
+    final locked = _isHybrid;
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
+        if (locked) ...[
+          const _HybridModeNotice(),
+          const SizedBox(height: 12),
+        ],
         if (unsupported.isNotEmpty) ...[
           _UnsupportedRulesNotice(count: unsupported.length),
           const SizedBox(height: 12),
         ],
         _RulesToolbar(
           count: rules.length,
-          onAdd: _addRouteRule,
-          onRestore: _restoreDefaultRouteRules,
+          onAdd: locked ? null : _addRouteRule,
+          onRestore: locked ? null : _restoreDefaultRouteRules,
           addLabel: '新增路由规则',
         ),
         const SizedBox(height: 12),
@@ -495,6 +582,7 @@ class _RoutingScreenState extends State<RoutingScreen>
               title: rules[i].name.isEmpty ? '未命名路由规则' : rules[i].name,
               subtitle: _routeRuleSummary(rules[i]),
               enabled: rules[i].enabled,
+              locked: locked,
               onToggle: (v) => _toggleRouteRule(rules[i], v),
               onEdit: () => _editRouteRule(rules[i]),
               onDelete: () => _deleteRouteRule(rules[i]),
@@ -558,18 +646,8 @@ class _RoutingScreenState extends State<RoutingScreen>
     return '$criteria → ${_routeActionLabel(r.action)}';
   }
 
-  String _routeActionLabel(RouteRuleAction a) {
-    switch (a) {
-      case RouteRuleAction.proxy:
-        return '代理';
-      case RouteRuleAction.direct:
-        return '直连';
-      case RouteRuleAction.reject:
-        return '拒绝';
-      case RouteRuleAction.block:
-        return '阻断';
-    }
-  }
+  /// 直接取枚举自带的 label，避免枚举增删时这里出现穷尽性编译错误。
+  String _routeActionLabel(RouteRuleAction a) => a.label;
 
   // ---------------------------------------------------------------------------
   // DNS 规则编辑对话框
@@ -584,9 +662,13 @@ class _RoutingScreenState extends State<RoutingScreen>
         TextEditingController(text: initial.domainSuffixes.join(', '));
     final keywordsCtrl =
         TextEditingController(text: initial.domainKeywords.join(', '));
-    final geositeCtrl = TextEditingController(text: initial.geosite.join(', '));
     final serverCtrl = TextEditingController(text: initial.server);
-    var action = initial.action;
+    // 界面只暴露这两个动作：「指定服务器」与「拒绝解析」。
+    // 旧数据里可能出现 route / direct，它们的效果与「指定服务器」一致，
+    // 统一按 routeServer 展示，避免出现没有任何 chip 被选中的空态。
+    var action = _dnsDialogActions.contains(initial.action)
+        ? initial.action
+        : DnsRuleAction.routeServer;
 
     return showDialog<DnsRule>(
       context: context,
@@ -632,14 +714,6 @@ class _RoutingScreenState extends State<RoutingScreen>
                       ),
                       const SizedBox(height: 10),
                       TextField(
-                        controller: geositeCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'geosite 分组（逗号分隔，可选）',
-                          hintText: 'cn, geolocation-!cn',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
                         controller: serverCtrl,
                         decoration: const InputDecoration(
                           labelText: '目标 DNS 出口',
@@ -660,7 +734,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (final a in DnsRuleAction.values)
+                          for (final a in _dnsDialogActions)
                             ChoiceChip(
                               label: Text(
                                 a.label,
@@ -692,7 +766,6 @@ class _RoutingScreenState extends State<RoutingScreen>
                       name: nameCtrl.text.trim(),
                       domainSuffixes: _splitCsv(suffixesCtrl.text),
                       domainKeywords: _splitCsv(keywordsCtrl.text),
-                      geosite: _splitCsv(geositeCtrl.text),
                       server: serverCtrl.text.trim().isEmpty
                           ? initial.server
                           : serverCtrl.text.trim(),
@@ -711,7 +784,6 @@ class _RoutingScreenState extends State<RoutingScreen>
       nameCtrl.dispose();
       suffixesCtrl.dispose();
       keywordsCtrl.dispose();
-      geositeCtrl.dispose();
       serverCtrl.dispose();
     });
   }
@@ -730,9 +802,11 @@ class _RoutingScreenState extends State<RoutingScreen>
     final keywordsCtrl =
         TextEditingController(text: initial.domainKeywords.join(', '));
     final ipCtrl = TextEditingController(text: initial.ipCidrs.join(', '));
-    final geoipCtrl = TextEditingController(text: initial.geoip.join(', '));
     final inboundCtrl = TextEditingController(text: initial.inboundTags.join(', '));
-    var action = initial.action;
+    // 旧数据里的 block 与 reject 等价，统一按 reject 展示。
+    var action = _routeDialogActions.contains(initial.action)
+        ? initial.action
+        : RouteRuleAction.reject;
 
     return showDialog<RouteRule>(
       context: context,
@@ -785,14 +859,6 @@ class _RoutingScreenState extends State<RoutingScreen>
                       ),
                       const SizedBox(height: 10),
                       TextField(
-                        controller: geoipCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'geoip 分组（逗号分隔，可选）',
-                          hintText: 'cn, private',
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      TextField(
                         controller: inboundCtrl,
                         decoration: const InputDecoration(
                           labelText: '入站标签（逗号分隔，可选）',
@@ -812,7 +878,7 @@ class _RoutingScreenState extends State<RoutingScreen>
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          for (final a in RouteRuleAction.values)
+                          for (final a in _routeDialogActions)
                             ChoiceChip(
                               label: Text(
                                 _routeActionLabel(a),
@@ -845,7 +911,6 @@ class _RoutingScreenState extends State<RoutingScreen>
                       domainSuffixes: _splitCsv(suffixesCtrl.text),
                       domainKeywords: _splitCsv(keywordsCtrl.text),
                       ipCidrs: _splitCsv(ipCtrl.text),
-                      geoip: _splitCsv(geoipCtrl.text),
                       inboundTags: _splitCsv(inboundCtrl.text),
                       action: action,
                     );
@@ -863,7 +928,6 @@ class _RoutingScreenState extends State<RoutingScreen>
       suffixesCtrl.dispose();
       keywordsCtrl.dispose();
       ipCtrl.dispose();
-      geoipCtrl.dispose();
       inboundCtrl.dispose();
     });
   }
@@ -1056,10 +1120,17 @@ class _ToggleRow extends StatelessWidget {
 }
 
 class _ReadOnlyField extends StatelessWidget {
-  const _ReadOnlyField({required this.label, required this.value});
+  const _ReadOnlyField({
+    required this.label,
+    required this.value,
+    this.muted = false,
+  });
 
   final String label;
   final String value;
+
+  /// 混合模式下这些值来自配置文件、不归本页管，整体压暗以示只读。
+  final bool muted;
 
   @override
   Widget build(BuildContext context) {
@@ -1072,7 +1143,7 @@ class _ReadOnlyField extends StatelessWidget {
           style: TextStyle(
             fontSize: 11.5,
             fontWeight: FontWeight.w500,
-            color: mc.inkSecondary,
+            color: muted ? mc.inkMuted : mc.inkSecondary,
           ),
         ),
         const SizedBox(height: 5),
@@ -1088,7 +1159,10 @@ class _ReadOnlyField extends StatelessWidget {
             value.isEmpty ? '—' : value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
+            style: MerdianTheme.mono(
+              size: 12,
+              color: muted ? mc.inkMuted : mc.inkPrimary,
+            ),
           ),
         ),
       ],
@@ -1105,8 +1179,10 @@ class _RulesToolbar extends StatelessWidget {
   });
 
   final int count;
-  final VoidCallback onAdd;
-  final VoidCallback onRestore;
+
+  /// 传 null 表示只读（混合模式）：按钮置灰且不响应点击。
+  final VoidCallback? onAdd;
+  final VoidCallback? onRestore;
   final String addLabel;
 
   @override
@@ -1150,6 +1226,41 @@ class _RulesToolbar extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// 混合模式提示：当前以配置文件为准，本页只读。
+///
+/// 淡色（非警告色）——这不是错误，只是说明编辑入口为什么被锁住。
+class _HybridModeNotice extends StatelessWidget {
+  const _HybridModeNotice();
+
+  static const String message = '当前以配置文件为准，打开「覆盖原配置」后才能编辑';
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: mc.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.lock_outline_rounded, size: 15, color: mc.inkMuted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(fontSize: 11.5, height: 1.5, color: mc.inkSecondary),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1219,6 +1330,7 @@ class _RuleCard extends StatelessWidget {
     required this.onMoveUp,
     required this.onMoveDown,
     required this.accentColor,
+    this.locked = false,
   });
 
   final String title;
@@ -1231,6 +1343,9 @@ class _RuleCard extends StatelessWidget {
   final VoidCallback? onMoveDown;
   final Color accentColor;
 
+  /// 混合模式：规则仍然展示，但开关与行内操作全部置灰不可点。
+  final bool locked;
+
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
@@ -1238,7 +1353,9 @@ class _RuleCard extends StatelessWidget {
     final criteria = parts.first;
     final target = parts.length > 1 ? parts.sublist(1).join(' → ') : null;
 
-    final tint = enabled ? accentColor : mc.inkMuted;
+    // 只读态整卡压暗：规则内容照常可读，但一眼看出这里不能改。
+    final active = enabled && !locked;
+    final tint = active ? accentColor : mc.inkMuted;
     return MerdianCard(
       radius: 12,
       padding: const EdgeInsets.fromLTRB(12, 12, 8, 12),
@@ -1248,12 +1365,12 @@ class _RuleCard extends StatelessWidget {
             width: 30,
             height: 30,
             decoration: BoxDecoration(
-              color: enabled
+              color: active
                   ? accentColor.withValues(alpha: 0.12)
                   : mc.surfaceRecessed,
               borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: enabled
+                color: active
                     ? accentColor.withValues(alpha: 0.26)
                     : mc.borderSubtle,
               ),
@@ -1276,21 +1393,25 @@ class _RuleCard extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: enabled ? mc.inkPrimary : mc.inkSecondary,
+                          color: active ? mc.inkPrimary : mc.inkSecondary,
                         ),
                       ),
                     ),
                     if (target != null) ...[
                       const SizedBox(width: 8),
-                      MerdianPill(
-                        text: target,
-                        fg: tint,
-                        bg: enabled
-                            ? accentColor.withValues(alpha: 0.12)
-                            : mc.surfaceRecessed,
-                        borderColor: enabled
-                            ? accentColor.withValues(alpha: 0.3)
-                            : mc.borderSubtle,
+                      // 窄屏（360 宽）里标题列只剩几十像素，胶囊必须能一起省略，
+                      // 否则它按固有宽度撑破这一行。
+                      Flexible(
+                        child: MerdianPill(
+                          text: target,
+                          fg: tint,
+                          bg: active
+                              ? accentColor.withValues(alpha: 0.12)
+                              : mc.surfaceRecessed,
+                          borderColor: active
+                              ? accentColor.withValues(alpha: 0.3)
+                              : mc.borderSubtle,
+                        ),
                       ),
                     ],
                   ],
@@ -1302,7 +1423,7 @@ class _RuleCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: MerdianTheme.mono(
                     size: 11.5,
-                    color: enabled ? mc.inkSecondary : mc.inkMuted,
+                    color: active ? mc.inkSecondary : mc.inkMuted,
                   ),
                 ),
               ],
@@ -1313,18 +1434,18 @@ class _RuleCard extends StatelessWidget {
             value: enabled,
             activeTrackColor: accentColor,
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            onChanged: onToggle,
+            onChanged: locked ? null : onToggle,
           ),
           const SizedBox(width: 6),
           _RuleIconButton(
             tooltip: '上移',
             icon: Icons.keyboard_arrow_up_rounded,
-            onPressed: onMoveUp,
+            onPressed: locked ? null : onMoveUp,
           ),
           _RuleIconButton(
             tooltip: '下移',
             icon: Icons.keyboard_arrow_down_rounded,
-            onPressed: onMoveDown,
+            onPressed: locked ? null : onMoveDown,
           ),
           const SizedBox(width: 5),
           Container(width: 1, height: 15, color: mc.borderSubtle),
@@ -1332,12 +1453,12 @@ class _RuleCard extends StatelessWidget {
           _RuleIconButton(
             tooltip: '编辑',
             icon: Icons.edit_outlined,
-            onPressed: onEdit,
+            onPressed: locked ? null : onEdit,
           ),
           _RuleIconButton(
             tooltip: '删除',
             icon: Icons.delete_outline_rounded,
-            onPressed: onDelete,
+            onPressed: locked ? null : onDelete,
             tone: mc.danger,
           ),
         ],
