@@ -23,7 +23,6 @@ class LogsScreen extends StatefulWidget {
 }
 
 class _LogsScreenState extends State<LogsScreen> {
-  String _levelFilter = 'all';
   String _keyword = '';
   final DateFormat _timeFmt = DateFormat('HH:mm:ss');
 
@@ -47,6 +46,20 @@ class _LogsScreenState extends State<LogsScreen> {
     return mc.signalUpSoft;
   }
 
+  /// 把 settings.logLevel 映射为展示用级别名（Info/Warn/Error/Debug）。
+  String _logLevelLabel(String level) {
+    switch (level.toLowerCase()) {
+      case 'debug':
+        return 'Debug';
+      case 'warn':
+        return 'Warn';
+      case 'error':
+        return 'Error';
+      default:
+        return 'Info';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
@@ -54,10 +67,6 @@ class _LogsScreenState extends State<LogsScreen> {
     final q = _keyword.trim().toLowerCase();
 
     final entries = ctrl.logs.reversed.where((item) {
-      if (_levelFilter != 'all' &&
-          !item.level.toLowerCase().contains(_levelFilter)) {
-        return false;
-      }
       if (q.isEmpty) return true;
       return item.message.toLowerCase().contains(q) ||
           item.source.toLowerCase().contains(q);
@@ -99,9 +108,8 @@ class _LogsScreenState extends State<LogsScreen> {
             ],
           ),
           const SizedBox(height: 14),
-          _LogFilterBar(
-            level: _levelFilter,
-            onLevelChanged: (value) => setState(() => _levelFilter = value),
+          _LogToolbar(
+            logLevelLabel: _logLevelLabel(ctrl.settings.logLevel),
             onKeywordChanged: (value) => setState(() => _keyword = value),
           ),
           const SizedBox(height: 12),
@@ -114,7 +122,7 @@ class _LogsScreenState extends State<LogsScreen> {
                   ? const MerdianEmptyState(
                       icon: Icons.terminal_rounded,
                       title: '暂无匹配的内核日志记录',
-                      subtitle: '调整级别筛选条件或等待核心输出新日志',
+                      subtitle: '调整搜索关键字或等待核心输出新日志',
                     )
                   : LayoutBuilder(
                       builder: (context, constraints) {
@@ -148,43 +156,35 @@ class _LogsScreenState extends State<LogsScreen> {
 }
 
 // -----------------------------------------------------------------------------
-// 紧凑筛选条：级别胶囊 + 搜索
+// 紧凑工具条：关键字搜索 + 当前级别提示（只读）
 // -----------------------------------------------------------------------------
 
-class _LogFilterBar extends StatelessWidget {
-  const _LogFilterBar({
-    required this.level,
-    required this.onLevelChanged,
+class _LogToolbar extends StatelessWidget {
+  const _LogToolbar({
+    required this.logLevelLabel,
     required this.onKeywordChanged,
   });
 
-  final String level;
-  final ValueChanged<String> onLevelChanged;
+  final String logLevelLabel;
   final ValueChanged<String> onKeywordChanged;
-
-  static const List<(String, String)> _levels = [
-    ('all', '全部级别'),
-    ('info', 'Info'),
-    ('warn', 'Warn'),
-    ('err', 'Error'),
-    ('debug', 'Debug'),
-  ];
 
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
 
-    final chips = Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    // 级别不再在日志页切换：内核已按 settings.logLevel 过滤，这里只读展示。
+    final levelHint = Row(
       children: [
-        for (final item in _levels)
-          _LevelPill(
-            label: item.$2,
-            selected: level == item.$1,
-            onTap: () => onLevelChanged(item.$1),
+        Icon(Icons.tune_rounded, size: 13, color: mc.inkMuted),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            '当前内核日志级别：$logLevelLabel（可在「核心设置」中调整）',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
           ),
+        ),
       ],
     );
 
@@ -219,81 +219,21 @@ class _LogFilterBar extends StatelessWidget {
           if (constraints.maxWidth >= 620) {
             return Row(
               children: [
-                Expanded(
-                  child: Align(alignment: Alignment.centerLeft, child: chips),
-                ),
+                Expanded(child: levelHint),
                 const SizedBox(width: _kColGap),
-                SizedBox(width: 240, child: search),
+                SizedBox(width: 260, child: search),
               ],
             );
           }
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Align(alignment: Alignment.centerLeft, child: chips),
+              levelHint,
               const SizedBox(height: _kColGap),
               search,
             ],
           );
         },
-      ),
-    );
-  }
-}
-
-/// 级别筛选胶囊：沿用首页的紧凑胶囊语言（圆角 8、悬停描边加重）。
-class _LevelPill extends StatefulWidget {
-  const _LevelPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  State<_LevelPill> createState() => _LevelPillState();
-}
-
-class _LevelPillState extends State<_LevelPill> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    final selected = widget.selected;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: selected
-                ? mc.accentSoft
-                : (_hovered ? mc.surfaceHover : mc.surfaceRecessed),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: selected
-                  ? mc.accent.withValues(alpha: 0.65)
-                  : (_hovered ? mc.borderStrong : mc.border),
-            ),
-          ),
-          child: Text(
-            widget.label,
-            maxLines: 1,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: selected ? mc.accent : mc.inkSecondary,
-            ),
-          ),
-        ),
       ),
     );
   }

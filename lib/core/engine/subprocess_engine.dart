@@ -142,11 +142,11 @@ class SubprocessSingBoxEngine implements SingBoxEngine {
     _lastError = null;
 
     proc.stdout
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) => _pushLog('info', line));
     proc.stderr
-        .transform(utf8.decoder)
+        .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
         .listen((line) => _pushLog('info', line));
 

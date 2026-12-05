@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
@@ -12,6 +13,10 @@ const double _kTrafficWidthMin = 96;
 const double _kTrailingWidth = 24;
 const double _kColGap = 10;
 const double _kRowInset = 8;
+const double _kDetailLabelWidth = 72;
+
+/// 可排序列：点击表头按钮后，按该维度对过滤后的连接列表升/降序排列。
+enum _ConnSortColumn { network, destination, chain, traffic, speed, age, process }
 
 class ConnectionsScreen extends StatefulWidget {
   const ConnectionsScreen({super.key, required this.controller});
@@ -25,6 +30,49 @@ class ConnectionsScreen extends StatefulWidget {
 class _ConnectionsScreenState extends State<ConnectionsScreen> {
   String _query = '';
   String _networkFilter = 'ALL';
+
+  // 默认按时长（开始时间）倒序：最新建立的连接排在最前。
+  _ConnSortColumn _sortColumn = _ConnSortColumn.age;
+  bool _sortAsc = false;
+
+  void _toggleSort(_ConnSortColumn column) {
+    setState(() {
+      if (_sortColumn == column) {
+        _sortAsc = !_sortAsc;
+      } else {
+        _sortColumn = column;
+        // 文本列默认升序更自然，数值 / 时间列默认降序。
+        const textColumns = {
+          _ConnSortColumn.network,
+          _ConnSortColumn.destination,
+          _ConnSortColumn.chain,
+          _ConnSortColumn.process,
+        };
+        _sortAsc = textColumns.contains(column);
+      }
+    });
+  }
+
+  int _compareConnection(ActiveConnection a, ActiveConnection b) {
+    final int r = switch (_sortColumn) {
+      _ConnSortColumn.network => a.network.compareTo(b.network),
+      _ConnSortColumn.destination =>
+        a.destination.toLowerCase().compareTo(b.destination.toLowerCase()),
+      _ConnSortColumn.chain => a.chains
+          .reversed
+          .join(' › ')
+          .toLowerCase()
+          .compareTo(b.chains.reversed.join(' › ').toLowerCase()),
+      _ConnSortColumn.traffic =>
+        (a.uploadBytes + a.downloadBytes).compareTo(b.uploadBytes + b.downloadBytes),
+      _ConnSortColumn.speed =>
+        (a.uploadSpeed + a.downloadSpeed).compareTo(b.uploadSpeed + b.downloadSpeed),
+      _ConnSortColumn.age => a.startTime.compareTo(b.startTime),
+      _ConnSortColumn.process =>
+        a.processName.toLowerCase().compareTo(b.processName.toLowerCase()),
+    };
+    return _sortAsc ? r : -r;
+  }
 
   String _formatAge(DateTime start) {
     final diff = DateTime.now().difference(start);
@@ -50,7 +98,8 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
           conn.rule.toLowerCase().contains(q) ||
           conn.chains.any((c) => c.toLowerCase().contains(q)) ||
           conn.processName.toLowerCase().contains(q);
-    }).toList();
+    }).toList()
+      ..sort(_compareConnection);
 
     return Padding(
       padding: const EdgeInsets.all(22),
@@ -90,6 +139,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
                           items: filtered,
                           ageFormatter: _formatAge,
                           onClose: ctrl.closeConnection,
+                          sortColumn: _sortColumn,
+                          sortAsc: _sortAsc,
+                          onSort: _toggleSort,
                         ),
             ),
           ),
@@ -221,11 +273,17 @@ class _ConnectionTable extends StatelessWidget {
     required this.items,
     required this.ageFormatter,
     required this.onClose,
+    required this.sortColumn,
+    required this.sortAsc,
+    required this.onSort,
   });
 
   final List<ActiveConnection> items;
   final String Function(DateTime) ageFormatter;
   final void Function(String id) onClose;
+  final _ConnSortColumn sortColumn;
+  final bool sortAsc;
+  final ValueChanged<_ConnSortColumn> onSort;
 
   @override
   Widget build(BuildContext context) {
@@ -241,7 +299,12 @@ class _ConnectionTable extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _ConnectionTableHeader(trafficWidth: trafficWidth),
+            _ConnectionTableHeader(
+              trafficWidth: trafficWidth,
+              sortColumn: sortColumn,
+              sortAsc: sortAsc,
+              onSort: onSort,
+            ),
             const SizedBox(height: _kColGap),
             Expanded(
               child: ListView.separated(
@@ -255,6 +318,7 @@ class _ConnectionTable extends StatelessWidget {
                     ageText: ageFormatter(item.startTime),
                     trafficWidth: trafficWidth,
                     onClose: () => onClose(item.id),
+                    onTap: () => _showConnectionDetail(context, item),
                   );
                 },
               ),
@@ -267,61 +331,155 @@ class _ConnectionTable extends StatelessWidget {
 }
 
 class _ConnectionTableHeader extends StatelessWidget {
-  const _ConnectionTableHeader({required this.trafficWidth});
+  const _ConnectionTableHeader({
+    required this.trafficWidth,
+    required this.sortColumn,
+    required this.sortAsc,
+    required this.onSort,
+  });
 
   final double trafficWidth;
+  final _ConnSortColumn sortColumn;
+  final bool sortAsc;
+  final ValueChanged<_ConnSortColumn> onSort;
 
   @override
   Widget build(BuildContext context) {
-    final mc = context.mc;
-    final label = TextStyle(
-      fontSize: 10.5,
-      fontWeight: FontWeight.w600,
-      letterSpacing: 0.3,
-      color: mc.inkMuted,
-    );
-
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: _kRowInset, vertical: 2),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
             width: _kProtoWidth,
-            child: Text('协议', maxLines: 1, style: label),
+            child: _SortLabel(
+              label: '协议',
+              column: _ConnSortColumn.network,
+              activeColumn: sortColumn,
+              ascending: sortAsc,
+              onSort: onSort,
+            ),
           ),
           const SizedBox(width: _kColGap),
           Expanded(
             flex: 4,
-            child: Text(
-              '目标主机 / 命中规则',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: label,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _SortLabel(
+                  label: '目标',
+                  column: _ConnSortColumn.destination,
+                  activeColumn: sortColumn,
+                  ascending: sortAsc,
+                  onSort: onSort,
+                ),
+                const SizedBox(height: 1),
+                _SortLabel(
+                  label: '进程',
+                  column: _ConnSortColumn.process,
+                  activeColumn: sortColumn,
+                  ascending: sortAsc,
+                  onSort: onSort,
+                ),
+              ],
             ),
           ),
           const SizedBox(width: _kColGap),
           Expanded(
             flex: 3,
-            child: Text(
-              '代理链路',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: label,
+            child: _SortLabel(
+              label: '规则/链路',
+              column: _ConnSortColumn.chain,
+              activeColumn: sortColumn,
+              ascending: sortAsc,
+              onSort: onSort,
             ),
           ),
           const SizedBox(width: _kColGap),
           SizedBox(
             width: trafficWidth,
-            child: Text(
-              '流量 / 时长',
-              maxLines: 1,
-              textAlign: TextAlign.right,
-              style: label,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                _SortLabel(
+                  label: '流量',
+                  column: _ConnSortColumn.traffic,
+                  activeColumn: sortColumn,
+                  ascending: sortAsc,
+                  onSort: onSort,
+                  textAlign: TextAlign.right,
+                ),
+                const SizedBox(height: 1),
+                _SortLabel(
+                  label: '速度',
+                  column: _ConnSortColumn.speed,
+                  activeColumn: sortColumn,
+                  ascending: sortAsc,
+                  onSort: onSort,
+                  textAlign: TextAlign.right,
+                ),
+                const SizedBox(height: 1),
+                _SortLabel(
+                  label: '时长',
+                  column: _ConnSortColumn.age,
+                  activeColumn: sortColumn,
+                  ascending: sortAsc,
+                  onSort: onSort,
+                  textAlign: TextAlign.right,
+                ),
+              ],
             ),
           ),
           const SizedBox(width: 6),
           const SizedBox(width: _kTrailingWidth),
         ],
+      ),
+    );
+  }
+}
+
+/// 表头排序按钮：显示列名，当前排序列追加 ▲/▼ 指示并可点击切换升降序。
+class _SortLabel extends StatelessWidget {
+  const _SortLabel({
+    required this.label,
+    required this.column,
+    required this.activeColumn,
+    required this.ascending,
+    required this.onSort,
+    this.textAlign = TextAlign.left,
+  });
+
+  final String label;
+  final _ConnSortColumn column;
+  final _ConnSortColumn activeColumn;
+  final bool ascending;
+  final ValueChanged<_ConnSortColumn> onSort;
+  final TextAlign textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    final active = column == activeColumn;
+    final arrow = active ? (ascending ? ' ▲' : ' ▼') : '';
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onSort(column),
+        child: Text(
+          '$label$arrow',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: textAlign,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+            letterSpacing: 0.3,
+            color: active ? mc.accent : mc.inkMuted,
+          ),
+        ),
       ),
     );
   }
@@ -333,12 +491,14 @@ class _ConnectionRow extends StatefulWidget {
     required this.ageText,
     required this.trafficWidth,
     required this.onClose,
+    required this.onTap,
   });
 
   final ActiveConnection item;
   final String ageText;
   final double trafficWidth;
   final VoidCallback onClose;
+  final VoidCallback onTap;
 
   @override
   State<_ConnectionRow> createState() => _ConnectionRowState();
@@ -358,153 +518,364 @@ class _ConnectionRowState extends State<_ConnectionRow> {
     return MouseRegion(
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        padding: const EdgeInsets.symmetric(
-          horizontal: _kRowInset,
-          vertical: 6,
-        ),
-        decoration: BoxDecoration(
-          color: _hovered ? mc.surfaceHover : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Row(
-          children: [
-            SizedBox(
-              width: _kProtoWidth,
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: badgeBg,
-                    borderRadius: BorderRadius.circular(7),
-                  ),
-                  child: Text(
-                    item.network,
-                    textAlign: TextAlign.center,
-                    style: MerdianTheme.mono(
-                      size: 10.5,
-                      weight: FontWeight.w700,
-                      color: badgeFg,
-                      height: 1.2,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(
+            horizontal: _kRowInset,
+            vertical: 6,
+          ),
+          decoration: BoxDecoration(
+            color: _hovered ? mc.surfaceHover : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              SizedBox(
+                width: _kProtoWidth,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
                     ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: _kColGap),
-            Expanded(
-              flex: 4,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    item.destination,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: MerdianTheme.mono(
-                      size: 13,
-                      weight: FontWeight.w600,
-                      color: mc.inkPrimary,
-                      height: 1.25,
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(7),
                     ),
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    [
-                      if (item.processName.isNotEmpty) item.processName,
-                      item.rule,
-                    ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: _kColGap),
-            Expanded(
-              flex: 3,
-              child: Text(
-                item.chains.reversed.join(' › '),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: mc.inkSecondary,
-                ),
-              ),
-            ),
-            const SizedBox(width: _kColGap),
-            SizedBox(
-              width: widget.trafficWidth,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  // 与表头「流量 / 时长」共用同一列宽，数值始终右对齐到同一条轴。
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerRight,
-                    child: Text.rich(
-                      TextSpan(
-                        children: [
-                          TextSpan(
-                            text: '↓ ${formatBytes(item.downloadBytes)}',
-                            style: TextStyle(color: mc.accent),
-                          ),
-                          const TextSpan(text: '  '),
-                          TextSpan(
-                            text: '↑ ${formatBytes(item.uploadBytes)}',
-                            style: TextStyle(color: mc.signalUp),
-                          ),
-                        ],
-                      ),
-                      maxLines: 1,
+                    child: Text(
+                      item.network,
+                      textAlign: TextAlign.center,
                       style: MerdianTheme.mono(
-                        size: 11.5,
+                        size: 10.5,
+                        weight: FontWeight.w700,
+                        color: badgeFg,
+                        height: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: _kColGap),
+              Expanded(
+                flex: 4,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      item.destination,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MerdianTheme.mono(
+                        size: 13,
                         weight: FontWeight.w600,
                         color: mc.inkPrimary,
                         height: 1.25,
                       ),
                     ),
-                  ),
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerRight,
-                    child: Text(
-                      widget.ageText,
+                    const SizedBox(height: 1),
+                    Text(
+                      [
+                        if (item.processName.isNotEmpty) item.processName,
+                        item.rule,
+                      ].join(' · '),
                       maxLines: 1,
-                      style: MerdianTheme.mono(
-                        size: 10.5,
-                        color: mc.inkMuted,
-                        height: 1.2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: _kColGap),
+              Expanded(
+                flex: 3,
+                child: Text(
+                  item.chains.reversed.join(' › '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: mc.inkSecondary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: _kColGap),
+              SizedBox(
+                width: widget.trafficWidth,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // 累计流量：与历史版本视觉一致。
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text: '↓ ${formatBytes(item.downloadBytes)}',
+                              style: TextStyle(color: mc.accent),
+                            ),
+                            const TextSpan(text: '  '),
+                            TextSpan(
+                              text: '↑ ${formatBytes(item.uploadBytes)}',
+                              style: TextStyle(color: mc.signalUp),
+                            ),
+                          ],
+                        ),
+                        maxLines: 1,
+                        style: MerdianTheme.mono(
+                          size: 11.5,
+                          weight: FontWeight.w600,
+                          color: mc.inkPrimary,
+                          height: 1.25,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 1),
+                    // 实时速度：紧贴累计流量下方，弱化字号但沿用相同方向配色。
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            TextSpan(
+                              text:
+                                  '↓ ${formatBytes(item.downloadSpeed, perSecond: true)}',
+                              style: TextStyle(color: mc.accent),
+                            ),
+                            const TextSpan(text: '  '),
+                            TextSpan(
+                              text:
+                                  '↑ ${formatBytes(item.uploadSpeed, perSecond: true)}',
+                              style: TextStyle(color: mc.signalUp),
+                            ),
+                          ],
+                        ),
+                        maxLines: 1,
+                        style: MerdianTheme.mono(
+                          size: 10,
+                          weight: FontWeight.w500,
+                          color: mc.inkMuted,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        widget.ageText,
+                        maxLines: 1,
+                        style: MerdianTheme.mono(
+                          size: 10.5,
+                          color: mc.inkMuted,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(width: 6),
-            SizedBox(
-              width: _kTrailingWidth,
-              child: _RowAction(
-                icon: Icons.close_rounded,
-                tooltip: '终止此连接',
-                onTap: widget.onClose,
+              const SizedBox(width: 6),
+              SizedBox(
+                width: _kTrailingWidth,
+                child: _RowAction(
+                  icon: Icons.close_rounded,
+                  tooltip: '终止此连接',
+                  onTap: widget.onClose,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
+}
+
+/// 弹窗内的单个字段行：标签 + 可点击复制的值。
+class _DetailField extends StatelessWidget {
+  const _DetailField({
+    required this.label,
+    required this.value,
+    required this.onCopy,
+  });
+
+  final String label;
+  final String value;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: SizedBox(
+              width: _kDetailLabelWidth,
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: mc.inkMuted,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(7),
+              onTap: onCopy,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: mc.surfaceRecessed,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        value,
+                        style: MerdianTheme.mono(
+                          size: 12,
+                          color: mc.inkPrimary,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.copy_rounded,
+                      size: 13,
+                      color: mc.inkMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _formatDateTime(DateTime t) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year}-${two(t.month)}-${two(t.day)} '
+      '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}
+
+String _formatConnectionDuration(DateTime start) {
+  var secs = DateTime.now().difference(start).inSeconds;
+  if (secs < 0) secs = 0;
+  final h = secs ~/ 3600;
+  final m = (secs % 3600) ~/ 60;
+  final s = secs % 60;
+  String two(int v) => v.toString().padLeft(2, '0');
+  if (h > 0) return '${h}h ${two(m)}m ${two(s)}s';
+  if (m > 0) return '${m}m ${two(s)}s';
+  return '${s}s';
+}
+
+void _showConnectionDetail(BuildContext context, ActiveConnection item) {
+  final mc = context.mc;
+  final messenger = ScaffoldMessenger.of(context);
+  final fields = <(String, String)>[
+    ('连接ID', item.id),
+    ('网络', item.network),
+    ('类型', item.type),
+    ('目标', item.destination),
+    ('进程', item.processName.isEmpty ? '—' : item.processName),
+    ('规则', item.rule),
+    ('链路', item.chains.isEmpty ? '—' : item.chains.join(' › ')),
+    ('上传字节', formatBytes(item.uploadBytes)),
+    ('下载字节', formatBytes(item.downloadBytes)),
+    ('上传速度', formatBytes(item.uploadSpeed, perSecond: true)),
+    ('下载速度', formatBytes(item.downloadSpeed, perSecond: true)),
+    ('开始时间', _formatDateTime(item.startTime)),
+    ('时长', _formatConnectionDuration(item.startTime)),
+  ];
+
+  showDialog<void>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        backgroundColor: mc.surfaceElevated,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+        contentPadding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+        title: Text(
+          '连接详情',
+          style: TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: mc.inkPrimary,
+          ),
+        ),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final field in fields)
+                  _DetailField(
+                    label: field.$1,
+                    value: field.$2,
+                    onCopy: () {
+                      Clipboard.setData(ClipboardData(text: field.$2));
+                      messenger
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                          SnackBar(
+                            content: Text('已复制 ${field.$1}'),
+                            duration: const Duration(seconds: 1),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                    },
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(
+              '关闭',
+              style: TextStyle(
+                color: mc.accent,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 // -----------------------------------------------------------------------------

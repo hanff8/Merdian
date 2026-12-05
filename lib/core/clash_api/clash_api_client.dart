@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/app_settings.dart';
 import '../models/proxy_node.dart';
+import '../models/dns_query_result.dart';
 import '../models/telemetry_snapshot.dart';
 
 class ConnectionsSnapshot {
@@ -379,6 +380,42 @@ class ClashApiClient {
       connections: connections,
       memoryBytes: memory,
     );
+  }
+
+  /// 通过 Clash API `/dns/query` 让内核真正解析一次域名。
+  ///
+  /// sing-box 端点（experimental/clashapi/dns.go）:
+  /// GET /dns/query?name=DOMAIN&type=TYPE（type 取值如 A、AAAA、CNAME 等）
+  Future<DnsQueryResult> queryDns({
+    required String name,
+    String type = 'A',
+  }) async {
+    final resp = await _http
+        .get(
+          _httpUri('/dns/query', {'name': name, 'type': type}),
+          headers: _headers,
+        )
+        .timeout(const Duration(seconds: 8));
+    final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
+    if (resp.statusCode != 200) {
+      throw Exception(_dnsErrorText(body) ?? 'DNS 查询失败 (${resp.statusCode})');
+    }
+    final decoded = jsonDecode(body);
+    if (decoded is! Map) {
+      throw Exception('DNS 查询返回了无法解析的内容');
+    }
+    return DnsQueryResult.fromJson(Map<String, dynamic>.from(decoded));
+  }
+
+  String? _dnsErrorText(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        final err = decoded['error'] ?? decoded['message'];
+        if (err != null && '$err'.trim().isNotEmpty) return '$err'.trim();
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> closeConnection(String id) async {

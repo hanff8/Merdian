@@ -17,7 +17,9 @@ import '../core/engine/subprocess_engine.dart';
 import '../core/models/app_settings.dart';
 import '../core/models/profile_entry.dart';
 import '../core/models/proxy_node.dart';
+import '../core/models/dns_query_result.dart';
 import '../core/models/telemetry_snapshot.dart';
+import '../core/util/log_text.dart';
 import '../core/net/outbound_ip_detector.dart';
 import '../core/parser/share_uri_parser.dart';
 import '../core/parser/subscription_fetcher.dart';
@@ -311,6 +313,9 @@ class AppController extends ChangeNotifier {
 
   final List<CoreLogEntry> _logs = [];
   List<CoreLogEntry> get logs => List.unmodifiable(_logs);
+
+  /// 每条连接上一次采样的累计字节数与采样时刻，用于差分出实时速度。
+  final Map<String, ({int up, int down, DateTime at})> _connSpeedBaseline = {};
   int _localLogSeq = 100000;
   DateTime _lastTrafficWsTick = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -489,6 +494,72 @@ class AppController extends ChangeNotifier {
       _isDetectingOutboundIp = false;
       notifyListeners();
     }
+  }
+
+  // ---------------------------------------------------------------------------
+  // DNS 查询（DNS 查询页）
+  // ---------------------------------------------------------------------------
+
+  bool _isQueryingDns = false;
+  bool get isQueryingDns => _isQueryingDns;
+
+  DnsQueryResult? _dnsQueryResult;
+  DnsQueryResult? get dnsQueryResult => _dnsQueryResult;
+
+  String? _dnsQueryError;
+  String? get dnsQueryError => _dnsQueryError;
+
+  String _dnsQueryLastDomain = '';
+  String get dnsQueryLastDomain => _dnsQueryLastDomain;
+
+  String _dnsQueryLastType = 'A';
+  String get dnsQueryLastType => _dnsQueryLastType;
+
+  /// 通过 Clash API `/dns/query` 对当前内核发起一次 DNS 查询。
+  Future<void> runDnsQuery({required String name, required String type}) async {
+    final domain = name.trim();
+    _dnsQueryLastDomain = domain;
+    _dnsQueryLastType = type;
+    if (domain.isEmpty) {
+      _dnsQueryError = '请输入要查询的域名';
+      _dnsQueryResult = null;
+      notifyListeners();
+      return;
+    }
+    final api = _clashApi;
+    if (!isConnected || api == null) {
+      _dnsQueryError = '请先启动代理后再查询 DNS';
+      _dnsQueryResult = null;
+      notifyListeners();
+      return;
+    }
+    _isQueryingDns = true;
+    _dnsQueryError = null;
+    notifyListeners();
+    try {
+      _dnsQueryResult = await api.queryDns(name: domain, type: type);
+      _dnsQueryError = null;
+    } catch (e) {
+      _dnsQueryResult = null;
+      _dnsQueryError = '$e'.replaceFirst('Exception: ', '');
+      _pushAppLog('warn', 'DNS 查询失败: $_dnsQueryError');
+    } finally {
+      _isQueryingDns = false;
+      notifyListeners();
+    }
+  }
+
+  void clearDnsQuery() {
+    _dnsQueryResult = null;
+    _dnsQueryError = null;
+    _dnsQueryLastDomain = '';
+    notifyListeners();
+  }
+
+  /// 切换内核日志级别：写回设置并热重载，让内核按新级别输出日志。
+  Future<void> setLogLevel(String level) async {
+    if (_settings.logLevel == level) return;
+    await updateSettings(_settings.copyWith(logLevel: level), reloadCore: true);
   }
 
   /// 测试钩子：直接设置连接状态，便于 Widget 测试渲染已连接的控制台。
@@ -1149,7 +1220,7 @@ class AppController extends ChangeNotifier {
         _coreMemoryBytes = connSnap.memoryBytes > 0
             ? connSnap.memoryBytes
             : _engineStatus.memoryBytes;
-        _connections = connSnap.connections;
+        _connections = _withConnectionSpeeds(connSnap.connections);
         for (final connection in connSnap.connections) {
           _noteRequest(connection.id);
         }
@@ -1164,21 +1235,64 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  /// 基于相邻两次轮询的累计字节差，为每条连接计算实时上传/下载速度。
+  List<ActiveConnection> _withConnectionSpeeds(List<ActiveConnection> raw) {
+    final now = DateTime.now();
+    final next = <String, ({int up, int down, DateTime at})>{};
+    final enriched = <ActiveConnection>[];
+    for (final conn in raw) {
+      final prev = _connSpeedBaseline[conn.id];
+      var upSpeed = 0;
+      var downSpeed = 0;
+      if (prev != null) {
+        final dtMs = now.difference(prev.at).inMilliseconds;
+        if (dtMs > 0) {
+          upSpeed = ((conn.uploadBytes - prev.up) * 1000 / dtMs).round();
+          downSpeed = ((conn.downloadBytes - prev.down) * 1000 / dtMs).round();
+          if (upSpeed < 0) upSpeed = 0;
+          if (downSpeed < 0) downSpeed = 0;
+        }
+      }
+      next[conn.id] = (up: conn.uploadBytes, down: conn.downloadBytes, at: now);
+      enriched.add(conn.copyWith(uploadSpeed: upSpeed, downloadSpeed: downSpeed));
+    }
+    _connSpeedBaseline
+      ..clear()
+      ..addAll(next);
+    return enriched;
+  }
+
   Future<void> _pullEngineLogs(SingBoxEngine engine) async {
     final entries = await engine.drainEngineLogs();
     if (entries.isEmpty) return;
     for (final entry in entries) {
-      _logs.add(entry);
-      ingestTelemetryLog(entry.message);
+      _appendLog(entry);
     }
+  }
+
+  /// 统一的内核日志落库入口：所有来源（FFI/进程轮询、Clash WS、应用自身）
+  /// 都经这里，过滤 ANSI 控制符与不可打印字符（解决“乱码”），并按 600 条上限裁剪。
+  void _appendLog(CoreLogEntry entry) {
+    final clean = sanitizeLogText(entry.message);
+    if (clean.isEmpty) return;
+    _logs.add(
+      CoreLogEntry(
+        sequence: entry.sequence,
+        timestamp: entry.timestamp,
+        level: entry.level,
+        message: clean,
+        source: entry.source,
+      ),
+    );
     if (_logs.length > 600) {
       _logs.removeRange(0, _logs.length - 600);
     }
+    ingestTelemetryLog(clean);
   }
 
   void _pushAppLog(String level, String message, {String source = 'merdian'}) {
     _localLogSeq++;
-    _logs.add(
+    _appendLog(
       CoreLogEntry(
         sequence: _localLogSeq,
         timestamp: DateTime.now(),
@@ -1187,10 +1301,6 @@ class AppController extends ChangeNotifier {
         source: source,
       ),
     );
-    if (_logs.length > 600) {
-      _logs.removeRange(0, _logs.length - 600);
-    }
-    ingestTelemetryLog(message);
   }
 
   void clearLogs() {

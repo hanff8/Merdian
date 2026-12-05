@@ -380,6 +380,56 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('遥测卡片可跳转：连接与请求 / DNS 解析', (tester) async {
+      _setSize(tester, const Size(1440, 900));
+      var connections = 0;
+      var dns = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: MerdianTheme.build(dark: false),
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) => DashboardScreen(
+                controller: controller,
+                onOpenNodes: () {},
+                onOpenProfiles: () {},
+                onOpenConnections: () => connections++,
+                onOpenDns: () => dns++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final connectionsCard = find.text('连接与请求');
+      await tester.ensureVisible(connectionsCard);
+      await tester.pumpAndSettle();
+      await tester.tap(connectionsCard);
+      await tester.pumpAndSettle();
+      expect(connections, 1);
+
+      final dnsCard = find.text('DNS 解析');
+      await tester.ensureVisible(dnsCard);
+      await tester.pumpAndSettle();
+      await tester.tap(dnsCard);
+      await tester.pumpAndSettle();
+      expect(dns, 1);
+
+      // 回调缺省（null）时卡片仍渲染，点击不产生动作也不抛异常。
+      await tester.pumpWidget(_wrap(controller));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(connectionsCard);
+      await tester.pumpAndSettle();
+      await tester.tap(connectionsCard);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(connections, 1);
+      expect(dns, 1);
+    });
+
     testWidgets('多尺寸下零溢出', (tester) async {
       for (final size in const [
         Size(360, 800),

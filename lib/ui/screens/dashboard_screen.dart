@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -11,19 +9,25 @@ import '../theme/merdian_theme.dart';
 import '../widgets/merdian_components.dart';
 import '../widgets/traffic_oscilloscope.dart';
 
-/// 首页总览：主控双联舱（环形吞吐 + 快捷开关）、运行遥测指标矩阵，
-/// 以及实时流量波形与出站节点 IP 检测。
+/// 首页总览：主控双联舱（状态与实时速率 + 快捷开关）、出站节点 IP 检测、
+/// 运行遥测指标矩阵，以及实时流量波形。
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({
     super.key,
     required this.controller,
     required this.onOpenNodes,
     required this.onOpenProfiles,
+    this.onOpenConnections,
+    this.onOpenDns,
   });
 
   final AppController controller;
   final VoidCallback onOpenNodes;
   final VoidCallback onOpenProfiles;
+
+  /// 遥测卡片跳转回调：为 null 时卡片保持纯展示（例如测试或精简外壳）。
+  final VoidCallback? onOpenConnections;
+  final VoidCallback? onOpenDns;
 
   @override
   Widget build(BuildContext context) {
@@ -74,43 +78,23 @@ class DashboardScreen extends StatelessWidget {
             },
           ),
           const SizedBox(height: 14),
-          _TelemetryMatrix(controller: controller),
+          // 出站 IP 检测卡上移到 hero 之后、指标矩阵之上，让下半部只剩
+          // 占满宽度的实时流量波形。
+          _OutboundIpCard(controller: controller),
           const SizedBox(height: 14),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final oscilloscope = TrafficOscilloscope(
-                samples: controller.trafficHistory,
-                currentDownBps: controller.currentDownBps,
-                currentUpBps: controller.currentUpBps,
-                totalDownBytes: controller.sessionDownloadBytes,
-                totalUpBytes: controller.sessionUploadBytes,
-                activeConnectionsCount: controller.activeConnectionsCount,
-              );
-              final ipCard = _OutboundIpCard(controller: controller);
-
-              // 超宽桌面端左右并排：波形 flex 7、IP 检测 flex 5。
-              if (constraints.maxWidth >= 1040) {
-                return SizedBox(
-                  height: 372,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(flex: 7, child: oscilloscope),
-                      const SizedBox(width: 14),
-                      Expanded(flex: 5, child: ipCard),
-                    ],
-                  ),
-                );
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  oscilloscope,
-                  const SizedBox(height: 14),
-                  ipCard,
-                ],
-              );
-            },
+          _TelemetryMatrix(
+            controller: controller,
+            onOpenConnections: onOpenConnections,
+            onOpenDns: onOpenDns,
+          ),
+          const SizedBox(height: 14),
+          TrafficOscilloscope(
+            samples: controller.trafficHistory,
+            currentDownBps: controller.currentDownBps,
+            currentUpBps: controller.currentUpBps,
+            totalDownBytes: controller.sessionDownloadBytes,
+            totalUpBytes: controller.sessionUploadBytes,
+            activeConnectionsCount: controller.activeConnectionsCount,
           ),
           const SizedBox(height: 12),
           _FooterPills(controller: controller),
@@ -125,9 +109,15 @@ class DashboardScreen extends StatelessWidget {
 // -----------------------------------------------------------------------------
 
 class _TelemetryMatrix extends StatelessWidget {
-  const _TelemetryMatrix({required this.controller});
+  const _TelemetryMatrix({
+    required this.controller,
+    this.onOpenConnections,
+    this.onOpenDns,
+  });
 
   final AppController controller;
+  final VoidCallback? onOpenConnections;
+  final VoidCallback? onOpenDns;
 
   @override
   Widget build(BuildContext context) {
@@ -152,6 +142,7 @@ class _TelemetryMatrix extends StatelessWidget {
         accent: mc.signalUp,
         value: '${controller.activeConnectionsCount}',
         valueLabel: '连接个数',
+        onTap: onOpenConnections,
         footer: _metricLine(
           context,
           '总计请求 ${_formatCount(controller.totalRequests)}',
@@ -163,6 +154,7 @@ class _TelemetryMatrix extends StatelessWidget {
         accent: mc.warning,
         value: _formatCount(controller.totalDnsQueries),
         valueLabel: 'DNS 查询',
+        onTap: onOpenDns,
         footer: _metricLine(
           context,
           settings.dnsEnabled ? '自定义 DNS 已启用' : 'DNS 直连',
@@ -263,6 +255,7 @@ class _MetricCard extends StatelessWidget {
     required this.value,
     required this.valueLabel,
     required this.footer,
+    this.onTap,
   });
 
   final IconData icon;
@@ -272,76 +265,92 @@ class _MetricCard extends StatelessWidget {
   final String valueLabel;
   final Widget footer;
 
+  /// 可选跳转；为 null 时卡片不响应点击，外观保持不变。
+  final VoidCallback? onTap;
+
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
       decoration: BoxDecoration(
         color: mc.surface,
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: mc.borderSubtle),
         boxShadow: MerdianTheme.cardShadowFor(mc),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 22,
-                height: 22,
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(6),
+      // 圆角、边框、阴影仍由外层 Container 决定；内层透明 Material 只承载
+      // InkWell 的 hover 与水波纹，保证可点与不可点时外观完全一致。
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      alignment: Alignment.center,
+                      child: Icon(icon, size: 13, color: accent),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: mc.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                alignment: Alignment.center,
-                child: Icon(icon, size: 13, color: accent),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: mc.inkSecondary,
-                  ),
+                const Spacer(),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(
+                      valueLabel,
+                      maxLines: 1,
+                      style: TextStyle(fontSize: 10, color: mc.inkMuted),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: MerdianTheme.mono(
+                          size: 17,
+                          weight: FontWeight.w600,
+                          color: mc.inkPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 6),
+                footer,
+              ],
+            ),
           ),
-          const Spacer(),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text(
-                valueLabel,
-                maxLines: 1,
-                style: TextStyle(fontSize: 10, color: mc.inkMuted),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  value,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: MerdianTheme.mono(
-                    size: 17,
-                    weight: FontWeight.w600,
-                    color: mc.inkPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          footer,
-        ],
+        ),
       ),
     );
   }
@@ -521,60 +530,17 @@ class _OutboundIpCardState extends State<_OutboundIpCard> {
 
     return MerdianCard(
       padding: const EdgeInsets.all(18),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          // 与波形卡并排时高度是有界的：把内容区撑开、顶部对齐；
-          // 纵向堆叠时高度无界，直接按内容自然排布。
-          final bounded =
-              constraints.hasBoundedHeight && constraints.maxHeight.isFinite;
-          if (bounded) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                header,
-                const SizedBox(height: 10),
-                badges,
-                const SizedBox(height: 12),
-                Expanded(
-                  child: info == null
-                      ? Container(
-                          width: double.infinity,
-                          decoration: BoxDecoration(
-                            color: mc.surfaceRecessed,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: mc.borderSubtle),
-                          ),
-                          alignment: Alignment.center,
-                          child: SingleChildScrollView(
-                            child: _EmptyIpView(
-                              connected: connected,
-                              error: controller.outboundIpError,
-                              mixedPort: controller.settings.mixedPort,
-                              onDetect: controller.detectOutboundIp,
-                              showAction: compactHeader,
-                              framed: false,
-                            ),
-                          ),
-                        )
-                      : Align(
-                          alignment: Alignment.topCenter,
-                          child: SingleChildScrollView(child: body),
-                        ),
-                ),
-              ],
-            );
-          }
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              header,
-              const SizedBox(height: 10),
-              badges,
-              const SizedBox(height: 12),
-              body,
-            ],
-          );
-        },
+      // 该卡已移到 hero 之后全宽展示，高度由内容决定，不再需要按
+      // 并排布局切换有界/无界分支。
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          const SizedBox(height: 10),
+          badges,
+          const SizedBox(height: 12),
+          body,
+        ],
       ),
     );
   }
@@ -634,12 +600,18 @@ class _DetectedIpView extends StatelessWidget {
         const SizedBox(height: 12),
         LayoutBuilder(
           builder: (context, constraints) {
-            final twoColumns = constraints.maxWidth >= 240;
-            final cellWidth = twoColumns
-                ? (constraints.maxWidth - 10) / 2
-                : constraints.maxWidth;
+            // 全宽展示（≥900）时排成四列，避免两个格子被拉得过宽；
+            // 常规宽度两列，360dp 窄屏退化为单列。
+            const spacing = 10.0;
+            final columns = constraints.maxWidth >= 900
+                ? 4
+                : constraints.maxWidth >= 240
+                    ? 2
+                    : 1;
+            final cellWidth =
+                (constraints.maxWidth - spacing * (columns - 1)) / columns;
             return Wrap(
-              spacing: 10,
+              spacing: spacing,
               runSpacing: 10,
               children: [
                 SizedBox(
@@ -730,7 +702,6 @@ class _EmptyIpView extends StatelessWidget {
     required this.mixedPort,
     required this.onDetect,
     required this.showAction,
-    this.framed = true,
   });
 
   final bool connected;
@@ -740,9 +711,6 @@ class _EmptyIpView extends StatelessWidget {
 
   /// 窄屏顶栏折叠成图标按钮，空态里补一个带文字的入口。
   final bool showAction;
-
-  /// 是否自带外框背景；宽屏并排时外层 `Expanded` 已提供完整凹陷面板。
-  final bool framed;
 
   @override
   Widget build(BuildContext context) {
@@ -763,13 +731,11 @@ class _EmptyIpView extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
-      decoration: framed
-          ? BoxDecoration(
-              color: mc.surfaceRecessed,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: mc.borderSubtle),
-            )
-          : null,
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: mc.borderSubtle),
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -840,15 +806,6 @@ class _TrafficHeroCard extends StatelessWidget {
 
   final AppController controller;
 
-  int _peakBps() {
-    var peak = 0;
-    for (final s in controller.trafficHistory) {
-      if (s.downlinkBps > peak) peak = s.downlinkBps;
-      if (s.uplinkBps > peak) peak = s.uplinkBps;
-    }
-    return peak;
-  }
-
   String _uptime() {
     final started = controller.engineStatus.startedAt;
     if (!controller.isConnected || started == null) return '--:--:--';
@@ -880,8 +837,6 @@ class _TrafficHeroCard extends StatelessWidget {
 
     final down = controller.currentDownBps;
     final up = controller.currentUpBps;
-    final total = down + up;
-    final share = total <= 0 ? 0.0 : down / total;
 
     final wash = statusColor.withValues(alpha: connected ? 0.07 : 0.03);
 
@@ -941,60 +896,45 @@ class _TrafficHeroCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: Row(
-              children: [
-                SizedBox(
-                  width: 132,
-                  height: 132,
-                  child: _FlowRing(
-                    downShare: share,
-                    totalBps: total,
-                    active: connected && total > 0,
-                    peakBps: _peakBps(),
-                  ),
+          const SizedBox(height: 14),
+          // 环形吞吐圈已移除：实时速率改为并排读数块，底部用 Spacer 把
+          // 累计信息与主开关压到底部，宽/窄屏都不会留出空洞。
+          Row(
+            children: [
+              Expanded(
+                child: _RateStat(
+                  label: '下行',
+                  value: formatBytes(down, perSecond: true),
+                  color: mc.accent,
                 ),
-                const SizedBox(width: 18),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      _RateLine(
-                        label: '下行',
-                        value: formatBytes(down, perSecond: true),
-                        color: mc.accent,
-                      ),
-                      const SizedBox(height: 8),
-                      _RateLine(
-                        label: '上行',
-                        value: formatBytes(up, perSecond: true),
-                        color: mc.signalUp,
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        '累计 ↓ ${formatBytes(controller.sessionDownloadBytes)}'
-                        '   ↑ ${formatBytes(controller.sessionUploadBytes)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
-                      ),
-                      const SizedBox(height: 14),
-                      _PrimaryPowerButton(
-                        connected: connected,
-                        busy: busy,
-                        onPressed: () => controller.toggleTunnel(),
-                        fullWidth: true,
-                        hint: settings.isMobilePlatform
-                            ? 'VPN 隧道'
-                            : 'Mixed :${settings.mixedPort}',
-                      ),
-                    ],
-                  ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _RateStat(
+                  label: '上行',
+                  value: formatBytes(up, perSecond: true),
+                  color: mc.signalUp,
                 ),
-              ],
-            ),
+              ),
+            ],
+          ),
+          const Spacer(),
+          Text(
+            '累计 ↓ ${formatBytes(controller.sessionDownloadBytes)}'
+            '   ↑ ${formatBytes(controller.sessionUploadBytes)}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+          ),
+          const SizedBox(height: 10),
+          _PrimaryPowerButton(
+            connected: connected,
+            busy: busy,
+            onPressed: () => controller.toggleTunnel(),
+            fullWidth: true,
+            hint: settings.isMobilePlatform
+                ? 'VPN 隧道'
+                : 'Mixed :${settings.mixedPort}',
           ),
         ],
       ),
@@ -1002,8 +942,8 @@ class _TrafficHeroCard extends StatelessWidget {
   }
 }
 
-class _RateLine extends StatelessWidget {
-  const _RateLine({
+class _RateStat extends StatelessWidget {
+  const _RateStat({
     required this.label,
     required this.value,
     required this.color,
@@ -1016,34 +956,52 @@ class _RateLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final mc = context.mc;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.baseline,
-      textBaseline: TextBaseline.alphabetic,
-      children: [
-        Container(
-          width: 3,
-          height: 14,
-          margin: const EdgeInsets.only(right: 8),
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(2),
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 9),
+      decoration: BoxDecoration(
+        color: mc.surfaceRecessed,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: mc.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 3,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(fontSize: 11, color: mc.inkMuted),
+              ),
+            ],
           ),
-        ),
-        Text(label, style: TextStyle(fontSize: 11.5, color: mc.inkMuted)),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: MerdianTheme.mono(
-              size: 19,
-              weight: FontWeight.w600,
-              color: mc.inkPrimary,
+          const SizedBox(height: 5),
+          // 数值过长时按可用宽度等比缩小，避免窄屏溢出。
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: MerdianTheme.mono(
+                size: 20,
+                weight: FontWeight.w600,
+                color: mc.inkPrimary,
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -1168,181 +1126,6 @@ class _PrimaryPowerButton extends StatelessWidget {
   }
 }
 
-// -----------------------------------------------------------------------------
-// 环形吞吐表
-// -----------------------------------------------------------------------------
-
-class _FlowRing extends StatelessWidget {
-  const _FlowRing({
-    required this.downShare,
-    required this.totalBps,
-    required this.active,
-    required this.peakBps,
-  });
-
-  final double downShare;
-  final int totalBps;
-  final bool active;
-  final int peakBps;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    final saturated = peakBps > 0 ? (totalBps / peakBps).clamp(0.0, 1.0) : 0.0;
-
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: active ? 1 : 0),
-      duration: const Duration(milliseconds: 400),
-      curve: Curves.easeOutCubic,
-      builder: (context, glow, _) {
-        return CustomPaint(
-          painter: _FlowRingPainter(
-            downShare: downShare,
-            saturation: saturated,
-            trackColor: mc.surfaceRecessed,
-            borderColor: mc.borderSubtle,
-            downColor: mc.accent,
-            upColor: mc.signalUp,
-            idleColor: mc.borderStrong,
-            glow: active ? glow : 0,
-            glowColor: mc.accent,
-          ),
-          child: Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  formatBytes(totalBps, perSecond: true),
-                  maxLines: 1,
-                  style: MerdianTheme.mono(
-                    size: 15,
-                    weight: FontWeight.w600,
-                    color: active ? mc.inkPrimary : mc.inkMuted,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  active ? '总吞吐' : '空闲',
-                  style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _FlowRingPainter extends CustomPainter {
-  _FlowRingPainter({
-    required this.downShare,
-    required this.saturation,
-    required this.trackColor,
-    required this.borderColor,
-    required this.downColor,
-    required this.upColor,
-    required this.idleColor,
-    required this.glow,
-    required this.glowColor,
-  });
-
-  final double downShare;
-  final double saturation;
-  final Color trackColor;
-  final Color borderColor;
-  final Color downColor;
-  final Color upColor;
-  final Color idleColor;
-  final double glow;
-  final Color glowColor;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = size.center(Offset.zero);
-    final outerRadius = size.shortestSide / 2;
-    const stroke = 9.0;
-
-    final track = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..color = trackColor;
-
-    final ringRect = Rect.fromCircle(
-      center: center,
-      radius: outerRadius - stroke / 2 - 1,
-    );
-    canvas.drawArc(ringRect, 0, math.pi * 2, false, track);
-
-    final hairline = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = borderColor;
-    canvas.drawCircle(
-      center,
-      outerRadius - stroke - 5,
-      hairline,
-    );
-
-    if (saturation <= 0.001) {
-      final idle = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = stroke
-        ..strokeCap = StrokeCap.round
-        ..color = idleColor;
-      canvas.drawArc(ringRect, -math.pi / 2, math.pi * 0.34, false, idle);
-      return;
-    }
-
-    final sweep = math.pi * 2 * saturation;
-
-    if (glow > 0.01) {
-      final bloom = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = stroke + 5
-        ..strokeCap = StrokeCap.round
-        ..color = glowColor.withValues(alpha: 0.12 * glow)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
-      canvas.drawArc(ringRect, -math.pi / 2, sweep, false, bloom);
-    }
-
-    final downPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke
-      ..strokeCap = StrokeCap.round
-      ..color = downColor;
-    canvas.drawArc(
-      ringRect,
-      -math.pi / 2,
-      sweep * downShare,
-      false,
-      downPaint,
-    );
-
-    if (downShare < 0.999) {
-      final upPaint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = stroke
-        ..strokeCap = StrokeCap.round
-        ..color = upColor;
-      canvas.drawArc(
-        ringRect,
-        -math.pi / 2 + sweep * downShare + 0.03,
-        math.max(0.0, sweep * (1 - downShare) - 0.03),
-        false,
-        upPaint,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(_FlowRingPainter old) =>
-      old.downShare != downShare ||
-      old.saturation != saturation ||
-      old.glow != glow ||
-      old.downColor != downColor ||
-      old.upColor != upColor;
-}
 
 // -----------------------------------------------------------------------------
 // 右侧：快捷开关 + 当前出站

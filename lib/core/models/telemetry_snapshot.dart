@@ -37,6 +37,8 @@ class ActiveConnection {
     required this.downloadBytes,
     required this.startTime,
     this.processName = '',
+    this.uploadSpeed = 0,
+    this.downloadSpeed = 0,
   });
 
   final String id;
@@ -50,7 +52,28 @@ class ActiveConnection {
   final DateTime startTime;
   final String processName;
 
+  /// 实时上传/下载速度（字节/秒），由控制器对相邻两次采样差分得到。
+  final int uploadSpeed;
+  final int downloadSpeed;
+
   String get primaryChain => chains.isNotEmpty ? chains.first : 'direct';
+
+  ActiveConnection copyWith({int? uploadSpeed, int? downloadSpeed}) {
+    return ActiveConnection(
+      id: id,
+      network: network,
+      type: type,
+      destination: destination,
+      rule: rule,
+      chains: chains,
+      uploadBytes: uploadBytes,
+      downloadBytes: downloadBytes,
+      startTime: startTime,
+      processName: processName,
+      uploadSpeed: uploadSpeed ?? this.uploadSpeed,
+      downloadSpeed: downloadSpeed ?? this.downloadSpeed,
+    );
+  }
 
   factory ActiveConnection.fromClashJson(Map<String, dynamic> json) {
     final meta = (json['metadata'] as Map?) ?? const {};

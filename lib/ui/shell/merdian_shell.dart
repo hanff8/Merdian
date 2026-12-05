@@ -9,6 +9,7 @@ import '../../state/app_controller.dart';
 import '../screens/connections_screen.dart';
 import '../screens/core_download_screen.dart';
 import '../screens/dashboard_screen.dart';
+import '../screens/dns_query_screen.dart';
 import '../screens/logs_screen.dart';
 import '../screens/nodes_screen.dart';
 import '../screens/profiles_screen.dart';
@@ -39,6 +40,8 @@ class _MerdianShellState extends State<MerdianShell> {
           controller: ctrl,
           onOpenNodes: () => setState(() => _selectedIndex = 1),
           onOpenProfiles: () => setState(() => _selectedIndex = 2),
+          onOpenConnections: () => setState(() => _selectedIndex = 3),
+          onOpenDns: () => setState(() => _selectedIndex = 10),
         ),
       1 => NodesScreen(controller: ctrl),
       2 => ProfilesScreen(controller: ctrl),
@@ -49,10 +52,13 @@ class _MerdianShellState extends State<MerdianShell> {
       7 => TemplateDeployScreen(controller: ctrl),
       8 => SubStoreScreen(controller: ctrl),
       9 => CoreDownloadScreen(controller: ctrl),
+      10 => DnsQueryScreen(controller: ctrl),
       _ => DashboardScreen(
           controller: ctrl,
           onOpenNodes: () => setState(() => _selectedIndex = 1),
           onOpenProfiles: () => setState(() => _selectedIndex = 2),
+          onOpenConnections: () => setState(() => _selectedIndex = 3),
+          onOpenDns: () => setState(() => _selectedIndex = 10),
         ),
     };
   }
@@ -288,6 +294,11 @@ class _DesktopSidebar extends StatelessWidget {
         index: 4,
         icon: Icons.terminal_rounded,
         label: '内核日志',
+      ),
+      const _NavItemSpec(
+        index: 10,
+        icon: Icons.travel_explore_rounded,
+        label: 'DNS 查询',
       ),
     ];
 
