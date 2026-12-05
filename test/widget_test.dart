@@ -25,7 +25,7 @@ void main() {
     expect(find.text('Merdian'), findsOneWidget);
     expect(find.text('控制台'), findsOneWidget);
     expect(find.text('未连接'), findsAtLeastNWidgets(1));
-    expect(find.text('实时吞吐示波器'), findsOneWidget);
+    expect(find.text('实时流量'), findsOneWidget);
     expect(find.text('启动代理'), findsOneWidget);
     expect(find.text('系统代理'), findsOneWidget);
     expect(find.text('路由模式'), findsOneWidget);

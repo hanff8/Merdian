@@ -74,8 +74,8 @@ class _NodesScreenState extends State<NodesScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           MerdianPageHeader(
-            title: '节点矩阵',
-            subtitle: '按策略组切换出站端点，点击延迟胶囊可单独测速',
+            title: '策略组',
+            subtitle: '按策略组切换出站节点，点击节点延迟可单独测速',
             badge: MerdianPill(
               text: '${activeGroup.name} · ${filteredTags.length}/${activeGroup.all.length}',
             ),

@@ -11,8 +11,8 @@ Merdian 是一个基于 **Flutter 3.38 + Go 1.27** 的 sing-box v1.14.6 图形�
 ## 功能
 
 - **订阅与配置**：导入订阅链接（自动解析 `Subscription-Userinfo` 配额）、本地 JSON、Base64 订阅；支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / 原生 sing-box JSON。
-- **节点与测速**：策略组视图、节点矩阵、URL-test 延迟、离线 TCP RTT 回退测速、排序与搜索。
-- **实时监控**：双通道流量示波器、活跃 TCP/UDP 连接列表（可单条或全部断开）、核心日志流与等级过滤。
+- **节点与测速**：策略组视图、节点列表、URL-test 延迟、离线 TCP RTT 回退测速、排序与搜索。
+- **实时监控**：双通道实时流量、活跃 TCP/UDP 连接列表（可单条或全部断开）、核心日志流与等级过滤。
 - **代理控制**：规则/全局/直连模式、一键系统代理（macOS `networksetup`、Windows `reg`、Linux `gsettings`）、TUN 模式配置与失败回滚。
 - **跨端适配**：桌面侧边栏布局 + 移动底部导航布局，冷色铝合金浅色主题与深色航海主题。
 
@@ -141,4 +141,4 @@ bash scripts/package_windows.sh --require-core --with-substore
 
 ## 设计语言
 
-Merdian 采用「仪器控制台」视觉：冷色铝合金浅色画布（`#EEF2F6`）与深色航海底色（`#0B111B`），信号蓝（`#0F62FE` / `#3B82F6`）作为唯一强强调色；表格数字统一使用等宽 tabular figures。首页的 **信号链路（Inbound → Router → Outbound）** 与 **双通道吞吐示波器** 是视觉与信息中心。
+Merdian 采用「仪器控制台」视觉：冷色铝合金浅色画布（`#EEF2F6`）与深色航海底色（`#0B111B`），信号蓝（`#0F62FE` / `#3B82F6`）作为唯一强强调色；表格数字统一使用等宽 tabular figures。首页的 **信号链路（Inbound → Router → Outbound）** 与 **双通道实时流量** 是视觉与信息中心。

@@ -10,7 +10,7 @@ import '../widgets/merdian_components.dart';
 import '../widgets/traffic_oscilloscope.dart';
 
 /// 首页总览。布局参考 Clash Verge Rev：左侧环形吞吐大卡 + 右侧快捷开关与
-/// 当前出站，下方为实时示波器与节点矩阵。
+/// 当前出站，下方为实时流量与出站节点。
 class DashboardScreen extends StatelessWidget {
   const DashboardScreen({
     super.key,
@@ -1091,7 +1091,7 @@ class _AlertBanner extends StatelessWidget {
 }
 
 // -----------------------------------------------------------------------------
-// 节点快速矩阵
+// 出站节点
 // -----------------------------------------------------------------------------
 
 class _QuickNodesDeck extends StatelessWidget {
@@ -1119,9 +1119,9 @@ class _QuickNodesDeck extends StatelessWidget {
               return MerdianSectionHeader(
                 icon: Icons.hub_outlined,
                 iconColor: mc.accent,
-                title: '出站节点快速矩阵',
+                title: '出站节点',
                 badge:
-                    compact ? null : MerdianPill(text: '${nodes.length} 个端点'),
+                    compact ? null : MerdianPill(text: '${nodes.length} 个节点'),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [

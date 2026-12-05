@@ -273,7 +273,7 @@ class _DesktopSidebar extends StatelessWidget {
       _NavItemSpec(
         index: 1,
         icon: Icons.hub_outlined,
-        label: '节点矩阵',
+        label: '策略组',
         badge: '${controller.activeNodes.length}',
       ),
       _NavItemSpec(
