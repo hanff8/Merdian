@@ -13,11 +13,18 @@ class ConnectionsSnapshot {
     required this.uploadTotalBytes,
     required this.downloadTotalBytes,
     required this.connections,
+    this.memoryBytes = 0,
   });
 
   final int uploadTotalBytes;
   final int downloadTotalBytes;
   final List<ActiveConnection> connections;
+
+  /// sing-box Clash API 在 `/connections` 里原生返回的当前内核内存占用。
+  ///
+  /// FFI、外部进程、macOS TUN 助手与移动端 VPN 共用同一套 Clash API，
+  /// 因此这是全平台一致的内核内存来源；0 表示该版本/接口未提供。
+  final int memoryBytes;
 }
 
 class ProxiesSnapshot {
@@ -355,6 +362,7 @@ class ClashApiClient {
 
     final upTotal = (decoded['uploadTotal'] as num?)?.toInt() ?? 0;
     final downTotal = (decoded['downloadTotal'] as num?)?.toInt() ?? 0;
+    final memory = (decoded['memory'] as num?)?.toInt() ?? 0;
     final listRaw = decoded['connections'];
     final connections = <ActiveConnection>[];
     if (listRaw is List) {
@@ -369,6 +377,7 @@ class ClashApiClient {
       uploadTotalBytes: upTotal,
       downloadTotalBytes: downTotal,
       connections: connections,
+      memoryBytes: memory,
     );
   }
 

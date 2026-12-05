@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,7 @@ import '../core/models/app_settings.dart';
 import '../core/models/profile_entry.dart';
 import '../core/models/proxy_node.dart';
 import '../core/models/telemetry_snapshot.dart';
+import '../core/net/outbound_ip_detector.dart';
 import '../core/parser/share_uri_parser.dart';
 import '../core/parser/subscription_fetcher.dart';
 import '../core/storage/storage_service.dart';
@@ -30,11 +32,17 @@ class AppController extends ChangeNotifier {
     StorageService? storage,
     SystemProxyManager? systemProxy,
     SubscriptionFetcher? subscriptionFetcher,
+    OutboundIpDetector? outboundIpDetector,
   })  : _storage = storage ?? StorageService(),
         _systemProxy = systemProxy ?? SystemProxyManager(),
-        _fetcher = subscriptionFetcher ?? SubscriptionFetcher() {
+        _fetcher = subscriptionFetcher ?? SubscriptionFetcher(),
+        _outboundIpDetector = outboundIpDetector {
     _seedZeroTraffic();
   }
+
+  /// 视觉回归测试注入固定应用内存，避免 `ProcessInfo.currentRss` 抖动导致
+  /// golden 不稳定。非空时 [appMemoryBytes] 直接返回该值。
+  static int? debugAppMemoryBytesOverride;
 
   final StorageService _storage;
 
@@ -52,6 +60,9 @@ class AppController extends ChangeNotifier {
   final SystemProxyManager _systemProxy;
   final SubscriptionFetcher _fetcher;
   final MacosTunHelper _macosTunHelper = MacosTunHelper();
+
+  /// 可注入的出站 IP 检测器；为空时按当前 Mixed 端口即时创建。
+  final OutboundIpDetector? _outboundIpDetector;
 
   // Sub-Store 内嵌后端服务
   late final SubStoreService _substore = SubStoreService();
@@ -219,11 +230,81 @@ class AppController extends ChangeNotifier {
   int _peakDownBps = 0;
   int get peakDownBps => _peakDownBps;
 
+  int _peakUpBps = 0;
+  int get peakUpBps => _peakUpBps;
+
   int _sessionUploadBytes = 0;
   int get sessionUploadBytes => _sessionUploadBytes;
 
   int _sessionDownloadBytes = 0;
   int get sessionDownloadBytes => _sessionDownloadBytes;
+
+  /// 本次代理会话累计消耗流量（下行 + 上行）。
+  int get totalSessionTrafficBytes =>
+      _sessionDownloadBytes + _sessionUploadBytes;
+
+  /// 本次会话累计请求数。启动代理时清零，之后由两条通道去重累加：
+  /// 1. `/connections` 轮询里出现的新连接 id；
+  /// 2. 内核日志里入站新建连接事件的行首上下文 id（补上轮询间隙内
+  ///    建立又关闭的超短连接）。
+  int _totalRequests = 0;
+  int get totalRequests => _totalRequests;
+
+  /// 本次会话累计 DNS 查询数。同一查询可能返回 A/AAAA 多条记录，
+  /// 日志行首带上下文 id 时按 id 去重，保证一次查询只计一次。
+  int _totalDnsQueries = 0;
+  int get totalDnsQueries => _totalDnsQueries;
+
+  static const int _maxTrackedTelemetryIds = 10000;
+  final LinkedHashSet<String> _seenConnectionIds = LinkedHashSet<String>();
+  final LinkedHashSet<String> _seenDnsContexts = LinkedHashSet<String>();
+
+  /// Clash API `/connections` 返回的内核内存（0 时回退引擎状态里的采样值）。
+  int _coreMemoryBytes = 0;
+
+  /// `ProcessInfo.currentRss` 采样到的应用内存。
+  int _appMemoryBytes = 0;
+
+  OutboundIpInfo? _outboundIpInfo;
+  OutboundIpInfo? get outboundIpInfo => _outboundIpInfo;
+
+  bool _isDetectingOutboundIp = false;
+  bool get isDetectingOutboundIp => _isDetectingOutboundIp;
+
+  String? _outboundIpError;
+  String? get outboundIpError => _outboundIpError;
+
+  /// 检测结果对应的出站已被切换时，提示用户重新检测。
+  bool get isOutboundIpStale {
+    final info = _outboundIpInfo;
+    if (info == null) return false;
+    final tag = info.outboundTag.trim();
+    if (tag.isEmpty) return false;
+    return tag != currentPrimaryOutboundTag;
+  }
+
+  /// 当前内核占用内存。未连接时归零，连接后优先使用 Clash API 的原生
+  /// `memory` 字段，缺失时回退引擎状态里的采样值。
+  int get coreMemoryBytes {
+    if (!isConnected) return 0;
+    return _coreMemoryBytes > 0 ? _coreMemoryBytes : _engineStatus.memoryBytes;
+  }
+
+  /// 当前应用占用内存。
+  ///
+  /// - 测试注入 [debugAppMemoryBytesOverride] 时直接返回固定值；
+  /// - 冷启动（尚未 [initialize]）返回 0，保证 golden / widget 测试稳定；
+  /// - 其余情况返回 [_sampleAppMemory] 的采样值。
+  int get appMemoryBytes {
+    final override = debugAppMemoryBytesOverride;
+    if (override != null) return override;
+    if (!_initialized) return 0;
+    return _appMemoryBytes;
+  }
+
+  /// 当前活跃连接数；未连接时归零。
+  int get activeConnectionsCount =>
+      isConnected ? _connections.length : 0;
 
   List<ActiveConnection> _connections = const [];
   List<ActiveConnection> get connections => List.unmodifiable(_connections);
@@ -245,6 +326,184 @@ class AppController extends ChangeNotifier {
         ),
       );
     }
+  }
+
+  /// 开始一次新的代理会话：清零本会话的统计与历史波形。
+  ///
+  /// 请求数 / DNS 查询数按需求「每次启动代理时清零」；峰值与波形一起
+  /// 复位，避免上一会话的曲线和峰值混进新会话。
+  void _beginSessionTelemetry() {
+    _totalRequests = 0;
+    _totalDnsQueries = 0;
+    _seenConnectionIds.clear();
+    _seenDnsContexts.clear();
+    _peakDownBps = 0;
+    _peakUpBps = 0;
+    _currentUpBps = 0;
+    _currentDownBps = 0;
+    _sessionUploadBytes = 0;
+    _sessionDownloadBytes = 0;
+    _coreMemoryBytes = 0;
+    _outboundIpInfo = null;
+    _outboundIpError = null;
+    _seedZeroTraffic();
+  }
+
+  /// 断开连接：清掉只对运行中内核有意义的状态与峰值。
+  void _endSessionTelemetry() {
+    _peakDownBps = 0;
+    _peakUpBps = 0;
+    _currentUpBps = 0;
+    _currentDownBps = 0;
+    _coreMemoryBytes = 0;
+    _outboundIpInfo = null;
+    _outboundIpError = null;
+  }
+
+  /// 采样应用自身内存。
+  ///
+  /// 桌面端进程内 FFI 核心与 GUI 共用同一个进程：`currentRss` 包含 Go 堆，
+  /// 因此减去 Clash API 报告的内核内存，得到更接近「应用本体」的数值。
+  /// 外部进程 / TUN 助手 / 移动端核心不在本进程，直接使用 RSS。
+  void _sampleAppMemory() {
+    if (debugAppMemoryBytesOverride != null) return;
+    int rss;
+    try {
+      rss = ProcessInfo.currentRss;
+    } catch (_) {
+      return;
+    }
+    if (rss <= 0) return;
+    final embeddedCore = !AppSettings.isMobileHost &&
+        !_tunHelperActive &&
+        _activeEngine is FfiSingBoxEngine;
+    final coreBytes = coreMemoryBytes;
+    if (embeddedCore && coreBytes > 0 && rss - coreBytes > 0) {
+      _appMemoryBytes = rss - coreBytes;
+    } else {
+      _appMemoryBytes = rss;
+    }
+  }
+
+  /// 记录一个请求去重键；新键才累加，集合按容量上限滚动淘汰。
+  void _noteRequest(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return;
+    if (!_seenConnectionIds.add(trimmed)) return;
+    _totalRequests++;
+    while (_seenConnectionIds.length > _maxTrackedTelemetryIds) {
+      _seenConnectionIds.remove(_seenConnectionIds.first);
+    }
+  }
+
+  static final RegExp _logContextIdPattern = RegExp(r'^\s*\[([^\]\s]+)');
+
+  static const List<String> _dnsLogMarkers = <String>[
+    'dns:',
+    'lookup succeed for ',
+    'exchanged ',
+    'cached ',
+    'optimistic ',
+    'rejected ',
+    'hijack-dns',
+  ];
+
+  /// 从内核日志中提取「新建请求」与「DNS 查询」计数。
+  ///
+  /// 公开给单测直接注入日志行，避免测试必须起真实内核。同一条日志同时
+  /// 喂给 `_pullEngineLogs`（FFI/进程）和 Clash WS `/logs` 时不会重复：
+  /// 行首上下文 id 会进入同一个有界去重集合。
+  @visibleForTesting
+  void ingestTelemetryLog(String message) {
+    final text = message.trim();
+    if (text.isEmpty) return;
+    final lower = text.toLowerCase();
+    final contextId = _logContextIdPattern.firstMatch(text)?.group(1);
+
+    // sing-box 入站日志：`inbound/mixed[mixed-in]: inbound connection from ...`
+    // 与 `... connection to ...`。有上下文 id 时按 id 去重；没有 id 时只数
+    // `connection from`（一次连接会同时产生 from / to 两行，全数会翻倍）。
+    final isInboundRequest = lower.contains('inbound/') &&
+        (lower.contains('connection from') ||
+            lower.contains('connection to'));
+    if (isInboundRequest) {
+      if (contextId != null && contextId.isNotEmpty) {
+        _noteRequest(contextId);
+      } else if (lower.contains('connection from')) {
+        _totalRequests++;
+      }
+    }
+
+    var isDnsLog = false;
+    for (final marker in _dnsLogMarkers) {
+      if (lower.contains(marker)) {
+        isDnsLog = true;
+        break;
+      }
+    }
+    if (isDnsLog) {
+      if (contextId != null && contextId.isNotEmpty) {
+        if (_seenDnsContexts.add(contextId)) {
+          _totalDnsQueries++;
+          while (_seenDnsContexts.length > _maxTrackedTelemetryIds) {
+            _seenDnsContexts.remove(_seenDnsContexts.first);
+          }
+        }
+      } else {
+        _totalDnsQueries++;
+      }
+    }
+  }
+
+  /// 经当前主出站节点探测出口 IP。
+  ///
+  /// 未连接时给出友好提示而不是发起必然失败的请求；成功后记录探测时的
+  /// 出站 tag，节点切换后 [isOutboundIpStale] 会提示重新检测。
+  Future<void> detectOutboundIp() async {
+    if (_isDetectingOutboundIp) return;
+    if (!isConnected) {
+      _outboundIpError = '请先启动代理后再检测出站节点 IP';
+      notifyListeners();
+      return;
+    }
+
+    _isDetectingOutboundIp = true;
+    _outboundIpError = null;
+    notifyListeners();
+
+    final tag = currentPrimaryOutboundTag;
+    final detector =
+        _outboundIpDetector ?? OutboundIpDetector(mixedPort: _settings.mixedPort);
+    try {
+      final info = await detector.detect(outboundTag: tag);
+      _outboundIpInfo = info;
+      _outboundIpError = null;
+      _pushAppLog(
+        'info',
+        '出站 IP 检测完成：${info.ip}（${info.locationLabel}）',
+      );
+    } catch (e) {
+      _outboundIpError = '$e'.replaceFirst('Exception: ', '');
+      _pushAppLog('warn', '出站 IP 检测失败: $_outboundIpError');
+    } finally {
+      _isDetectingOutboundIp = false;
+      notifyListeners();
+    }
+  }
+
+  /// 测试钩子：直接设置连接状态，便于 Widget 测试渲染已连接的控制台。
+  @visibleForTesting
+  void debugSetLifecycleState(TunnelLifecycleState state) {
+    _lifecycleState = state;
+    notifyListeners();
+  }
+
+  /// 测试钩子：直接注入一次 IP 检测结果 / 错误。
+  @visibleForTesting
+  void debugSetOutboundIpInfo(OutboundIpInfo? info, {String? error}) {
+    _outboundIpInfo = info;
+    _outboundIpError = error;
+    notifyListeners();
   }
 
   Future<void> initialize() async {
@@ -301,6 +560,7 @@ class AppController extends ChangeNotifier {
     }
 
     _initialized = true;
+    _sampleAppMemory();
     notifyListeners();
   }
 
@@ -636,6 +896,7 @@ class AppController extends ChangeNotifier {
 
     _errorBanner = null;
     _infoBanner = null;
+    _beginSessionTelemetry();
     _lifecycleState = TunnelLifecycleState.starting;
     notifyListeners();
 
@@ -761,8 +1022,7 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       _pushAppLog('warn', '停止核心时出现提示: $e');
     } finally {
-      _currentUpBps = 0;
-      _currentDownBps = 0;
+      _endSessionTelemetry();
       _connections = const [];
       _runtimeGroups = const [];
       _lifecycleState = TunnelLifecycleState.disconnected;
@@ -853,6 +1113,9 @@ class AppController extends ChangeNotifier {
     if (downBps > _peakDownBps) {
       _peakDownBps = downBps;
     }
+    if (upBps > _peakUpBps) {
+      _peakUpBps = upBps;
+    }
     _trafficHistory.add(
       TrafficSample(
         timestamp: DateTime.now(),
@@ -883,7 +1146,14 @@ class AppController extends ChangeNotifier {
         final connSnap = await api.fetchConnections();
         _sessionUploadBytes = connSnap.uploadTotalBytes;
         _sessionDownloadBytes = connSnap.downloadTotalBytes;
+        _coreMemoryBytes = connSnap.memoryBytes > 0
+            ? connSnap.memoryBytes
+            : _engineStatus.memoryBytes;
         _connections = connSnap.connections;
+        for (final connection in connSnap.connections) {
+          _noteRequest(connection.id);
+        }
+        _sampleAppMemory();
 
         if (DateTime.now().difference(_lastTrafficWsTick) >
             const Duration(seconds: 2)) {
@@ -897,7 +1167,10 @@ class AppController extends ChangeNotifier {
   Future<void> _pullEngineLogs(SingBoxEngine engine) async {
     final entries = await engine.drainEngineLogs();
     if (entries.isEmpty) return;
-    _logs.addAll(entries);
+    for (final entry in entries) {
+      _logs.add(entry);
+      ingestTelemetryLog(entry.message);
+    }
     if (_logs.length > 600) {
       _logs.removeRange(0, _logs.length - 600);
     }
@@ -917,6 +1190,7 @@ class AppController extends ChangeNotifier {
     if (_logs.length > 600) {
       _logs.removeRange(0, _logs.length - 600);
     }
+    ingestTelemetryLog(message);
   }
 
   void clearLogs() {
