@@ -119,10 +119,12 @@ class ConfigSynthesizer {
     final inbounds = buildAppInbounds(settings);
 
     final dnsServers = <Map<String, dynamic>>[
+      // 不写 detour: 'direct'：下面的 direct 出站没有任何拨号选项，
+      // sing-box 会拒绝「detour to an empty direct outbound」。不写 detour
+      // 时 DNS 默认就是直连出去，效果相同。
       buildDnsServer(
         spec: settings.directDns,
         tag: 'dns-direct',
-        detour: 'direct',
       ),
       if (hasNodes)
         buildDnsServer(
@@ -148,7 +150,8 @@ class ConfigSynthesizer {
     //   sniff → hijack-dns → ip_is_private→direct → clash_mode direct→direct
     //   → clash_mode global→proxy → user route rules → final.
     //
-    // 与分组增强模板共用同一套前缀/用户规则，设置改动在两种模式下一致。
+    // 与内置的分组增强模板（模板页）共用同一套前缀/用户规则，
+    // 设置改动在各合成路径下保持一致。
     final routeRules = <Map<String, dynamic>>[
       ...routeRulePrelude(settings, hasNodes: hasNodes),
       ...userRouteRules(settings),

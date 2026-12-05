@@ -331,6 +331,7 @@ flutter test test/core_domain_test.dart test/builtin_template_test.dart test/rou
 | macOS 开 TUN 报 `Connect: operation not permitted` | 进程没有真实 `euid 0`；确认 setuid 助手已安装且权限为 `root:wheel` + `4755` |
 | FFI 引擎找不到 `.dylib/.so/.dll` | 先 `bash scripts/build_core.sh host`；核心启动会 `chdir`，库路径只解析一次 |
 | 内部配置看起来合法，sing-box 却拒绝 | 用真实内核校验；常见是 Clash 专有字段、非法 DNS 字段或不存在的 tag 引用 |
+| `check config` 通过但启动报 `detour to an empty direct outbound makes no sense` | DNS server 的 `detour` 指向了没有任何拨号选项的 `direct` 出站；detour 在拨号器启动时才解析，`check` 抓不到。不要给 DNS 写 `detour: 'direct'`，模板自动 DNS 用 `config_policy.resolveDnsDetour` 判断（`test/builtin_template_test.dart` 有真实 start 用例） |
 | 策略组里多出 `GLOBAL` | Clash API 自动注入的全局组；`displayGroups` 已过滤，不要在 UI 里重复展示 |
 | Sub-Store 页空白 | 非 Windows 不支持内嵌 WebView；Windows 上检查 Node、`tool/substore/substore.js` 与端口占用 |
 | Golden 中文变方块 | 测试字体限制，不是应用问题；基准图由 `ui_snapshot_test` 注册系统字体生成 |

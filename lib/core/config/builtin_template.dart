@@ -145,10 +145,12 @@ class BuiltinTemplate {
     // 与精简合成共用 DNS server 构造：国内 UDP 直连、国外 DoH 走代理。
     // DoH 的 SNI 处理见 config_policy.buildDnsServer。
     final dnsServers = <Map<String, dynamic>>[
+      // 不写 detour: 'direct'：上面的 direct 出站没有任何拨号选项，
+      // sing-box 会拒绝「detour to an empty direct outbound」。不写 detour
+      // 时 DNS 默认就是直连出去，效果相同。
       buildDnsServer(
         spec: settings.directDns,
         tag: 'dns-direct',
-        detour: 'direct',
       ),
       if (hasNodes)
         buildDnsServer(

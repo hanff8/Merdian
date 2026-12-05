@@ -108,8 +108,7 @@ const String _tunFullConfigJson = r'''{
       {
         "type": "udp",
         "tag": "local",
-        "server": "114.114.114.114",
-        "detour": "direct"
+        "server": "114.114.114.114"
       },
       {"type": "local", "tag": "block"}
     ],
@@ -196,8 +195,7 @@ const String _ruleLiteConfigJson = r'''{
       {
         "type": "udp",
         "tag": "local",
-        "server": "223.5.5.5",
-        "detour": "direct"
+        "server": "223.5.5.5"
       }
     ],
     "rules": [

@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:merdian/core/config/app_grouper.dart';
 import 'package:merdian/core/config/builtin_template.dart';
+import 'package:merdian/core/config/config_synthesizer.dart';
 import 'package:merdian/core/config/dns_route_builder.dart';
 import 'package:merdian/core/config/node_grouper.dart';
 import 'package:merdian/core/config/outbound_graph.dart';
@@ -339,6 +340,9 @@ void main() {
       expect(tags, contains('dns-direct'));
       expect(tags, contains('dns-remote'));
       expect(tags, contains('dns-local'));
+      // direct 出站没有任何拨号选项，detour 指向它会被内核拒绝。
+      final direct = servers.firstWhere((s) => s['tag'] == 'dns-direct');
+      expect(direct.containsKey('detour'), isFalse);
     });
 
     test('dns-remote 的出站 detour 是 connect', () {
@@ -432,6 +436,32 @@ void main() {
           } finally {
             dir.deleteSync(recursive: true);
           }
+        }
+      },
+      timeout: const Timeout(Duration(seconds: 120)),
+    );
+
+    test(
+      '真实 start 不报「detour to an empty direct outbound」',
+      // check config 只做结构校验；DNS server 的 detour 在拨号器启动时才
+      // 解析，指向空 direct 出站的错误只有真正 start 才会暴露。
+      () async {
+        final engine = FfiSingBoxEngine();
+        if (!await engine.isAvailable()) return;
+        // 避开默认端口，防止与本机正在运行的 Merdian 实例冲突。
+        const settings = AppSettings(mixedPort: 47890, clashApiPort: 49090);
+        // 内核启动后会 chdir 到 workDir 且 stop 后不切回，目录在本进程内
+        // 无法删除；复用固定目录，交给系统临时目录清理。
+        final dir = Directory(
+          '${Directory.systemTemp.path}${Platform.pathSeparator}merdian_test_core_start',
+        );
+        if (!dir.existsSync()) dir.createSync(recursive: true);
+        for (final cfg in [
+          ConfigSynthesizer.synthesize(profile: _profile(), settings: settings),
+          BuiltinTemplate.synthesize(profile: _profile(), settings: settings),
+        ]) {
+          await engine.start(cfg, workDir: dir.path);
+          await engine.stop();
         }
       },
       timeout: const Timeout(Duration(seconds: 120)),

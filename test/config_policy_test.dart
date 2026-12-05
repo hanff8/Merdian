@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:merdian/core/config/builtin_template.dart';
+import 'package:merdian/core/config/config_policy.dart';
 import 'package:merdian/core/config/config_synthesizer.dart';
 import 'package:merdian/core/config/dns_route_builder.dart';
 import 'package:merdian/core/config/subscribe_template.dart';
@@ -373,5 +374,85 @@ void main() {
       (r) => r['server'] == 'dns-direct',
     );
     expect(_dnsRules(grouped).map(jsonEncode), contains(jsonEncode(plainDns)));
+  });
+
+  group('DNS detour 不得指向空的 direct 出站', () {
+    // sing-box 1.12+ 在启动时拒绝 `detour: direct` 且 direct 出站没有任何
+    // 拨号选项的 DNS server（detour to an empty direct outbound makes no sense），
+    // check config 不会报，只有 start 才失败。
+    Map<String, dynamic> serverByTag(Map<String, dynamic> cfg, String tag) {
+      final servers = ((cfg['dns'] as Map)['servers'] as List)
+          .cast<Map<String, dynamic>>();
+      return servers.firstWhere((s) => s['tag'] == tag);
+    }
+
+    test('精简合成的 dns-direct 不含 detour 字段', () {
+      final cfg = _config(
+        ConfigSynthesizer.synthesize(profile: _profile(), settings: const AppSettings()),
+      );
+      expect(serverByTag(cfg, 'dns-direct').containsKey('detour'), isFalse);
+      // 经由代理的远程 DNS 仍然带 detour。
+      expect(serverByTag(cfg, 'dns-remote')['detour'], 'proxy');
+    });
+
+    test('分组模板的 dns-direct 同样不含 detour 字段', () {
+      final cfg = _config(
+        BuiltinTemplate.synthesize(profile: _profile(), settings: const AppSettings()),
+      );
+      expect(serverByTag(cfg, 'dns-direct').containsKey('detour'), isFalse);
+      expect(serverByTag(cfg, 'dns-remote')['detour'], 'connect');
+    });
+
+    test('isEmptyDirectOutbound 只认带拨号字段的 direct 为非空', () {
+      expect(isEmptyDirectOutbound({'type': 'direct', 'tag': 'direct'}), isTrue);
+      expect(
+        isEmptyDirectOutbound({
+          'type': 'direct',
+          'tag': 'direct',
+          'bind_interface': 'en0',
+        }),
+        isFalse,
+      );
+      expect(
+        isEmptyDirectOutbound({
+          'type': 'direct',
+          'tag': 'direct',
+          'routing_mark': 255,
+        }),
+        isFalse,
+      );
+      // 值为空的拨号字段不算非空。
+      expect(
+        isEmptyDirectOutbound({
+          'type': 'direct',
+          'tag': 'direct',
+          'bind_interface': '',
+        }),
+        isTrue,
+      );
+      // 未知字段（如 Clash 专有字段）不会让空出站被误判为非空。
+      expect(
+        isEmptyDirectOutbound({
+          'type': 'direct',
+          'tag': 'direct',
+          'ip-version': 'ipv4-prefer',
+        }),
+        isTrue,
+      );
+      // 非 direct 出站永远不是「空 direct」。
+      expect(isEmptyDirectOutbound({'type': 'block', 'tag': 'block'}), isFalse);
+    });
+
+    test('resolveDnsDetour 对空 direct 返回 null，其余保留', () {
+      const outbounds = [
+        {'type': 'direct', 'tag': 'direct'},
+        {'type': 'direct', 'tag': 'direct-lan', 'bind_interface': 'en0'},
+        {'type': 'selector', 'tag': 'proxy'},
+      ];
+      expect(resolveDnsDetour('direct', outbounds), isNull);
+      expect(resolveDnsDetour('direct-lan', outbounds), 'direct-lan');
+      expect(resolveDnsDetour('proxy', outbounds), 'proxy');
+      expect(resolveDnsDetour(null, outbounds), isNull);
+    });
   });
 }

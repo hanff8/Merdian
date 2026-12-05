@@ -124,6 +124,62 @@ Map<String, dynamic> tunInbound(AppSettings settings) => {
       'stack': settings.tunStack.value,
     };
 
+/// direct 出站是否「空」：除 type/tag/default 之外没有任何拨号选项。
+///
+/// sing-box 在 `common/dialer/detour.go` 中规定：DNS server 的 `detour`
+/// 指向一个空的 direct 出站时直接报错
+/// `detour to an empty direct outbound makes no sense`，内核启动失败。
+/// 只有出站真的带了 bind_interface / routing_mark 等拨号字段时，
+/// `detour: direct` 才有意义。
+///
+/// 采用白名单而非黑名单：只有明确认识的拨号字段才算「非空」，
+/// 未知字段（含 Clash 专有字段）不会让一个实际为空的出站被误判为非空。
+bool isEmptyDirectOutbound(Map outbound) {
+  if (outbound['type'] != 'direct') return false;
+  for (final key in outbound.keys) {
+    final field = key.toString();
+    if (_directDialFields.contains(field)) {
+      final value = outbound[key];
+      if (value != null && value != false && value != '' && value != 0) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/// 让 direct 出站「非空」的拨号字段（DialerOptions 的子集）。
+const Set<String> _directDialFields = {
+  'bind_interface',
+  'inet4_bind_address',
+  'inet6_bind_address',
+  'routing_mark',
+  'reuse_addr',
+  'connect_timeout',
+  'tcp_fast_open',
+  'tcp_multi_path',
+  'udp_fragment',
+  'domain_resolver',
+  'domain_strategy',
+  'fallback_delay',
+  'detour',
+};
+
+/// 给 DNS server 填 `detour`：目标为空 direct 出站时返回 null。
+///
+/// DNS 经由空 direct 出站没有任何效果，还会被内核拒绝；
+/// 调用方据此省略 detour 字段，而不是写入。目标出站不存在时原样返回，
+/// 由出站引用图校验负责报告悬空引用。
+String? resolveDnsDetour(String? outbound, Iterable<Map> outbounds) {
+  if (outbound == null || outbound.isEmpty) return null;
+  for (final item in outbounds) {
+    if (item['tag'] == outbound) {
+      return isEmptyDirectOutbound(item) ? null : outbound;
+    }
+  }
+  return outbound;
+}
+
 /// Clash API 控制面设置（运行时与所有模板共用）。
 Map<String, dynamic> clashApiSettings(AppSettings settings) => {
       'external_controller': settings.clashApiAddress,

@@ -195,6 +195,80 @@ void main() {
     expect(config.containsKey('providers'), isFalse);
   });
 
+  test('auto_set_outbounds_dns 不为空的 direct 出站生成 detour', () {
+    // 模板把 direct 出站命名为「直连」，规则直接指向它。内核会拒绝
+    // detour 指向空 direct 出站的 DNS server，所以派生出的 DNS 不写 detour；
+    // 带 bind_interface 的 direct 出站则保留 detour。
+    SubscribeTemplate build(Map<String, dynamic> directOutbound) {
+      return SubscribeTemplate(
+        id: 't',
+        name: 't',
+        description: '',
+        configJson: _template({
+          'dns': {
+            'servers': [
+              {
+                'type': 'https',
+                'tag': 'remote_cf',
+                'server': '1.0.0.1',
+                'tls': {'enabled': true},
+                'detour': 'proxy',
+              },
+              {'type': 'udp', 'tag': 'local', 'server': '114.114.114.114'},
+            ],
+            'rules': [
+              {'clash_mode': 'direct', 'server': 'local'},
+            ],
+          },
+          'outbounds': [
+            {'type': 'selector', 'tag': 'proxy', 'outbounds': ['{all}']},
+            directOutbound,
+          ],
+          'route': {
+            'rules': [
+              {'domain_suffix': ['google.com'], 'outbound': '直连'},
+              {'domain_suffix': ['github.com'], 'outbound': 'proxy'},
+            ],
+            'final': 'proxy',
+          },
+          'providers': {
+            'auto_set_outbounds_dns': {'proxy': 'remote_cf', 'direct': 'local'},
+          },
+        }),
+      );
+    }
+
+    Map<String, dynamic> generatedServer(
+      TemplateSynthesizeResult result,
+      String tag,
+    ) {
+      final servers = (_config(result)['dns'] as Map)['servers'] as List;
+      return servers
+          .cast<Map<String, dynamic>>()
+          .firstWhere((s) => s['tag'] == tag);
+    }
+
+    final empty = synthesizer.synthesize(
+      template: build({'type': 'direct', 'tag': '直连'}),
+      profile: _profile([_node('hk-01')]),
+      settings: settings,
+    );
+    final emptyServer = generatedServer(empty, '直连_dns');
+    expect(emptyServer.containsKey('detour'), isFalse);
+    expect(generatedServer(empty, 'proxy_dns')['detour'], 'proxy');
+
+    final bound = synthesizer.synthesize(
+      template: build({
+        'type': 'direct',
+        'tag': '直连',
+        'bind_interface': 'en0',
+      }),
+      profile: _profile([_node('hk-01')]),
+      settings: settings,
+    );
+    expect(generatedServer(bound, '直连_dns')['detour'], '直连');
+  });
+
   test('clash_api 使用 AppSettings 覆盖并保留模板其他字段', () {
     final customSettings = AppSettings(
       clashApiPort: 20123,

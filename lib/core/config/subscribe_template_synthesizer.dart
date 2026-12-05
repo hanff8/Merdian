@@ -276,7 +276,7 @@ class SubscribeTemplateSynthesizer {
       _applyAutoSetOutboundsDns(
         root: root,
         auto: autoDns,
-        outboundTags: {...templateTags, ...appendedTags},
+        outbounds: outboundsOut,
         warnings: warnings,
       );
     }
@@ -781,7 +781,7 @@ class SubscribeTemplateSynthesizer {
   static void _applyAutoSetOutboundsDns({
     required Map<String, dynamic> root,
     required _AutoDns auto,
-    required Set<String> outboundTags,
+    required List<Map<String, dynamic>> outbounds,
     required List<String> warnings,
   }) {
     if (root['dns'] is! Map || root['route'] is! Map) {
@@ -791,6 +791,10 @@ class SubscribeTemplateSynthesizer {
     final dns = Map<String, dynamic>.from(root['dns'] as Map);
     final route = Map<String, dynamic>.from(root['route'] as Map);
     final servers = _asMapList(dns['servers']);
+    final outboundTags = <String>{
+      for (final outbound in outbounds)
+        if (outbound['tag'] is String) outbound['tag'] as String,
+    };
 
     final proxyTemplate = _serverByTag(servers, auto.proxyTag);
     final directTemplate = _serverByTag(servers, auto.directTag);
@@ -828,7 +832,12 @@ class SubscribeTemplateSynthesizer {
           if (!serverExists) {
             final clone = Map<String, dynamic>.from(proxyTemplate);
             clone['tag'] = dnsTag;
-            clone['detour'] = outbound;
+            // 模板里的代理 DNS 自带 detour 时会被一起克隆；先清掉再按本次
+            // 的出站决定。目标是空的 direct 出站时不写 detour：内核会拒绝
+            // 「detour to an empty direct outbound」，不写即为直连。
+            clone.remove('detour');
+            final detour = resolveDnsDetour(outbound, outbounds);
+            if (detour != null) clone['detour'] = detour;
             generatedServers.add(clone);
             warnings.add('自动 DNS：已为出站 $outbound 生成 DNS 服务器 $dnsTag');
           }
