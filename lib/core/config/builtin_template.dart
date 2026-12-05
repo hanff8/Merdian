@@ -64,12 +64,13 @@ class BuiltinTemplate {
     // ---- outbounds ------------------------------------------------------
     final outbounds = <Map<String, dynamic>>[];
 
-    // 顶层代理选择器：所有地区组 + 应用组 + 单节点，统一从这里切。
+    // 顶层代理选择器：地区组 + 单节点，统一从这里切。
+    // 应用分组不能放进 master：app-* 已经可以切到 proxy，若 proxy 再包含
+    // app-*，两组会互相引用，在 Clash 面板里表现为「策略回环」。
     final proxyMembers = <String>[
       if (hasNodes) 'auto',
       if (regions.isNotEmpty) 'region-auto',
       ...regions.keys.map((r) => 'region-${r.id}'),
-      ...apps.map((a) => 'app-${a.id}'),
       ...nodeTags,
       'direct',
     ];
