@@ -272,6 +272,7 @@ Widget _wrap(Widget page, {required bool dark}) {
 
 void main() {
   setUpAll(() async {
+    AppController.debugAppMemoryBytesOverride = 96 * 1024 * 1024;
     goldenFileComparator = _TolerantGoldenComparator(
       Uri.file('${Directory.current.path}/test/ui_snapshot_test.dart'),
     );
@@ -286,6 +287,7 @@ void main() {
   });
 
   tearDownAll(() {
+    AppController.debugAppMemoryBytesOverride = null;
     for (final controller in _controllers.values) {
       controller.dispose();
     }

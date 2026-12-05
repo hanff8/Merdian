@@ -160,8 +160,8 @@ lib/
 │   ├── config/                        配置合成、共享配置策略、DNS/路由规则、模板、路由编辑
 │   ├── deploy/                        OpenWrt SSH 部署
 │   ├── engine/                        SingBoxEngine 抽象与 FFI/进程/移动端实现、核心下载
-│   ├── models/                        AppSettings、ProfileEntry、ProxyNode、遥测模型
-│   ├── net/                           端口占用探测与进程定位
+│   ├── models/                        AppSettings、ProfileEntry、ProxyNode、自定义DNS/规则集、模板变量、遥测模型
+│   ├── net/                           端口占用探测、进程定位与经本地代理的出站节点 IP 检测
 │   ├── parser/                        分享链接 / Base64 / 原生 JSON 订阅解析
 │   ├── storage/                       JSON 原子持久化
 │   ├── substore/                      Sub-Store Node 子进程托管
@@ -171,7 +171,7 @@ lib/
 └── ui/
     ├── shell/                         响应式主框架：≥820px 桌面侧边栏，<820px 移动底部导航
     ├── screens/                       10 个页面（控制台、策略组、订阅与配置、实时连接、内核日志、路由与 DNS、核心设置、模板与部署、Sub-Store、核心管理）
-    ├── widgets/                       通用组件、流量图、信号链路卡、端口冲突对话框
+    ├── widgets/                       通用组件、JSON 高亮折叠查看器、DNS/路由规则枚举编辑器、流量图、端口冲突对话框
     └── theme/                         MerdianColors 亮/暗双主题、等宽数字样式
 
 scripts/                               构建与打包（build_core / ci_patch_gomobile / build_android / package_windows / push_and_package）
@@ -191,7 +191,11 @@ native/                                各平台生成的核心动态库与 macO
 - `lib/core/config/strategy_groups.dart` — 从生效配置提取策略组（未连接时策略组页的数据源）。
 - `lib/core/config/node_grouper.dart` — 17 个地区的关键字/缩写识别。
 - `lib/core/config/app_grouper.dart` — 8 类应用的域名分组表。
-- `lib/core/config/dns_route_builder.dart` — `DnsRule` / `RouteRule` 模型、默认规则与 sing-box v1.14 规则构建。
+- `lib/core/config/dns_route_builder.dart` — `DnsRule` / `RouteRule` 模型（sing-box v1.14 全量匹配字段与官方英文 `action` 枚举）、默认规则与规则构建。
+- `lib/core/models/dns_route_options.dart` — 自定义 DNS 服务器 (`CustomDnsServer`) 与路由规则集 (`RouteRuleSetEntry`) 模型与构建。
+- `lib/core/models/template_variable.dart` — 模板生成页自定义占位符变量（订阅节点组绑定 / 文本替换）模型。
+- `lib/core/net/outbound_ip_detector.dart` — 经本地 Mixed 入站代理多源回退探测出站出口 IP 与归属地。
+- `lib/ui/widgets/json_code_viewer.dart` — 纯 Flutter JSON 语法高亮与代码折叠预览/编辑组件。
 - `lib/core/config/route_editor.dart` — 纯 Dart 的配置编辑器（策略组/路由规则增删改排序）。
 - `lib/core/config/subscribe_template.dart` — 内置模板目录（`tun-full`、`grouped`、`rule-lite`）。
 - `lib/core/config/subscribe_template_synthesizer.dart` — 模板占位符、过滤、字段归一化。
@@ -264,7 +268,7 @@ native/                                各平台生成的核心动态库与 macO
 
 - `AppController` 是全局状态的单一事实源：设置、订阅、活动配置、内核状态、流量/连接/日志、`StorageService` 实例都在这里。
 - **页面不要直接 `StorageService()`**。必须用 `controller.storage`，否则会丢掉测试注入的 `overrideBaseDir`，读写宿主机真实用户目录。`TemplateDeployScreen` 已按这个方式实现。
-- 持久化文件位于应用数据目录（macOS `~/Library/Application Support/dev.merdian.singbox`、Windows `%APPDATA%\dev.merdian.singbox`、Linux `$XDG_DATA_HOME/dev.merdian.singbox`、移动端由原生 `getDataDir` 提供）：`settings.json`、`profiles.json`、`active_profile.txt`、`templates.json`、`deploy_settings.json`，运行目录为 `<base>/runtime`。
+- 持久化文件位于应用数据目录（macOS `~/Library/Application Support/dev.merdian.singbox`、Windows `%APPDATA%\dev.merdian.singbox`、Linux `$XDG_DATA_HOME/dev.merdian.singbox`、移动端由原生 `getDataDir` 提供）：`settings.json`、`profiles.json`、`active_profile.txt`、`templates.json`、`template_variables.json`、`deploy_settings.json`，运行目录为 `<base>/runtime`。
 - 写 JSON 用「临时文件 + rename」的原子写法（`*.tmp`），新增持久化文件时沿用。
 - 会缓存表单或预览的 `StatefulWidget`（路由、模板部署、设置等）要在 `initState` 里 `controller.addListener(...)`、`dispose` 里移除，保证跨页面修改后立即同步。
 

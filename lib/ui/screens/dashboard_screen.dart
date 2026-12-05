@@ -175,22 +175,38 @@ class _TelemetryMatrix extends StatelessWidget {
         value: formatBytes(controller.totalSessionTrafficBytes),
         valueLabel: '总计流量',
         footer: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _metricLine(
               context,
-              '↓ 累计下行 ${formatBytes(controller.sessionDownloadBytes)}',
+              '↓ ${formatBytes(controller.sessionDownloadBytes)} · ↑ ${formatBytes(controller.sessionUploadBytes)}',
             ),
-            _metricLine(
-              context,
-              '↑ 累计上行 ${formatBytes(controller.sessionUploadBytes)}',
-            ),
-            _metricLine(context, '上下行峰值'),
-            _metricLine(
-              context,
-              '↓${_compactRate(controller.peakDownBps)} '
-              '↑${_compactRate(controller.peakUpBps)}',
-              color: mc.inkSecondary,
+            const SizedBox(height: 2),
+            Row(
+              children: [
+                Text(
+                  '上下行峰值',
+                  style: MerdianTheme.tabular(
+                    size: 10.5,
+                    weight: FontWeight.w500,
+                    color: mc.inkMuted,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '↓${_compactRate(controller.peakDownBps)} ↑${_compactRate(controller.peakUpBps)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.right,
+                    style: MerdianTheme.tabular(
+                      size: 10.5,
+                      weight: FontWeight.w500,
+                      color: mc.inkSecondary,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -203,9 +219,7 @@ class _TelemetryMatrix extends StatelessWidget {
         final columns = width >= 900 ? 4 : 2;
         const gap = 12.0;
         final cardWidth = (width - gap * (columns - 1)) / columns;
-        // 固定高度保证 4 列 / 2×2 两种布局卡片对齐；126 足够容纳
-        // 「流量统计」卡的四行副信息而不溢出。
-        const cardHeight = 126.0;
+        const cardHeight = 108.0;
         return Wrap(
           spacing: gap,
           runSpacing: gap,
@@ -233,7 +247,7 @@ class _TelemetryMatrix extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: MerdianTheme.tabular(
-        size: 9.5,
+        size: 10.5,
         weight: FontWeight.w500,
         color: color ?? mc.inkMuted,
       ),
@@ -522,10 +536,30 @@ class _OutboundIpCardState extends State<_OutboundIpCard> {
                 badges,
                 const SizedBox(height: 12),
                 Expanded(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: SingleChildScrollView(child: body),
-                  ),
+                  child: info == null
+                      ? Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: mc.surfaceRecessed,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: mc.borderSubtle),
+                          ),
+                          alignment: Alignment.center,
+                          child: SingleChildScrollView(
+                            child: _EmptyIpView(
+                              connected: connected,
+                              error: controller.outboundIpError,
+                              mixedPort: controller.settings.mixedPort,
+                              onDetect: controller.detectOutboundIp,
+                              showAction: compactHeader,
+                              framed: false,
+                            ),
+                          ),
+                        )
+                      : Align(
+                          alignment: Alignment.topCenter,
+                          child: SingleChildScrollView(child: body),
+                        ),
                 ),
               ],
             );
@@ -696,6 +730,7 @@ class _EmptyIpView extends StatelessWidget {
     required this.mixedPort,
     required this.onDetect,
     required this.showAction,
+    this.framed = true,
   });
 
   final bool connected;
@@ -705,6 +740,9 @@ class _EmptyIpView extends StatelessWidget {
 
   /// 窄屏顶栏折叠成图标按钮，空态里补一个带文字的入口。
   final bool showAction;
+
+  /// 是否自带外框背景；宽屏并排时外层 `Expanded` 已提供完整凹陷面板。
+  final bool framed;
 
   @override
   Widget build(BuildContext context) {
@@ -725,11 +763,13 @@ class _EmptyIpView extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
-      decoration: BoxDecoration(
-        color: mc.surfaceRecessed,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: mc.borderSubtle),
-      ),
+      decoration: framed
+          ? BoxDecoration(
+              color: mc.surfaceRecessed,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: mc.borderSubtle),
+            )
+          : null,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
