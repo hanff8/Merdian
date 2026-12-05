@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../core/engine/ffi_engine.dart';
@@ -24,8 +26,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _remoteDnsCtrl;
   late TextEditingController _directDnsCtrl;
   late TextEditingController _testUrlCtrl;
+  late TextEditingController _latencyTimeoutCtrl;
   late TextEditingController _externalBinCtrl;
   late TextEditingController _customLibCtrl;
+
+  // TextEditingController 本身不持有焦点，只读状态得靠 FocusNode 判断。
+  // 外部同步设置时跳过聚焦中的输入框，避免把用户打一半的内容覆盖掉。
+  late final Map<TextEditingController, FocusNode> _focusNodes;
+
+  FocusNode _focusOf(TextEditingController ctrl) =>
+      _focusNodes.putIfAbsent(ctrl, FocusNode.new);
 
   late EngineDriverPreference _enginePref;
   late TunStack _tunStack;
@@ -37,7 +47,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _focusNodes = <TextEditingController, FocusNode>{};
     _loadFromSettings(widget.controller.settings);
+    widget.controller.addListener(_onControllerChanged);
   }
 
   void _loadFromSettings(AppSettings s) {
@@ -47,6 +59,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _remoteDnsCtrl = TextEditingController(text: s.remoteDns);
     _directDnsCtrl = TextEditingController(text: s.directDns);
     _testUrlCtrl = TextEditingController(text: s.latencyTestUrl);
+    _latencyTimeoutCtrl = TextEditingController(text: '${s.latencyTimeoutMs}');
     _externalBinCtrl = TextEditingController(text: s.externalBinaryPath);
     _customLibCtrl = TextEditingController(text: s.customLibraryPath);
     _enginePref = s.enginePreference;
@@ -57,14 +70,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _logLevel = s.logLevel;
   }
 
+  /// 设置被别处改写时（导入配置反向同步、切换配置、外部保存）刷新文本字段。
+  ///
+  /// 只同步「设置里真的变了」的字段，并且跳过正在聚焦的那个输入框：
+  /// 否则用户打一半的端口号会被设置里的旧值覆盖回去。
+  void _onControllerChanged() {
+    if (!mounted) return;
+    final s = widget.controller.settings;
+    var changed = false;
+
+    if (_syncField(_mixedPortCtrl, '${s.mixedPort}')) changed = true;
+    if (_syncField(_clashPortCtrl, '${s.clashApiPort}')) changed = true;
+    if (_syncField(_tunMtuCtrl, '${s.tunMtu}')) changed = true;
+    if (_syncField(_remoteDnsCtrl, s.remoteDns)) changed = true;
+    if (_syncField(_directDnsCtrl, s.directDns)) changed = true;
+    if (_syncField(_testUrlCtrl, s.latencyTestUrl)) changed = true;
+    if (_syncField(_latencyTimeoutCtrl, '${s.latencyTimeoutMs}')) changed = true;
+    if (_syncField(_externalBinCtrl, s.externalBinaryPath)) changed = true;
+    if (_syncField(_customLibCtrl, s.customLibraryPath)) changed = true;
+
+    if (_enginePref != s.enginePreference ||
+        _tunStack != s.tunStack ||
+        _tunStrictRoute != s.tunStrictRoute ||
+        _bypassChina != s.bypassLanAndChina ||
+        _allowLan != s.allowLan ||
+        _logLevel != s.logLevel) {
+      _enginePref = s.enginePreference;
+      _tunStack = s.tunStack;
+      _tunStrictRoute = s.tunStrictRoute;
+      _bypassChina = s.bypassLanAndChina;
+      _allowLan = s.allowLan;
+      _logLevel = s.logLevel;
+      changed = true;
+    }
+
+    if (changed) setState(() {});
+  }
+
+  /// 探测结果的展示路径。
+  ///
+  /// 绝对路径常常长到被省略号截断，而真正有信息量的只有末尾几段；
+  /// 位于工作目录内的（开发期 `native/windows/boxcore.dll` 之类）显示相对路径。
+  String? _displayPath(String? path) {
+    if (path == null) return null;
+    final cwd = Directory.current.path;
+    final normalized = path.replaceAll('\\', '/');
+    final root = cwd.replaceAll('\\', '/');
+    if (root.isNotEmpty && normalized.startsWith('$root/')) {
+      return normalized.substring(root.length + 1);
+    }
+    return path;
+  }
+
+  /// 把 ctrl 同步成 value；正在聚焦的输入框不动。返回是否真的写了。
+  bool _syncField(TextEditingController ctrl, String value) {
+    if (ctrl.text == value) return false;
+    if (_focusOf(ctrl).hasFocus) return false;
+    ctrl.text = value;
+    return true;
+  }
+
   @override
   void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    for (final node in _focusNodes.values) {
+      node.dispose();
+    }
+    _focusNodes.clear();
     _mixedPortCtrl.dispose();
     _clashPortCtrl.dispose();
     _tunMtuCtrl.dispose();
     _remoteDnsCtrl.dispose();
     _directDnsCtrl.dispose();
     _testUrlCtrl.dispose();
+    _latencyTimeoutCtrl.dispose();
     _externalBinCtrl.dispose();
     _customLibCtrl.dispose();
     super.dispose();
@@ -77,11 +156,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final clashPort =
         int.tryParse(_clashPortCtrl.text.trim()) ?? current.clashApiPort;
     final mtu = int.tryParse(_tunMtuCtrl.text.trim()) ?? current.tunMtu;
+    final latencyTimeout =
+        int.tryParse(_latencyTimeoutCtrl.text.trim()) ?? current.latencyTimeoutMs;
 
     final updated = current.copyWith(
       mixedPort: mixedPort.clamp(1024, 65535),
       clashApiPort: clashPort.clamp(1024, 65535),
       tunMtu: mtu.clamp(1280, 65535),
+      latencyTimeoutMs: latencyTimeout.clamp(1000, 30000),
       remoteDns: _remoteDnsCtrl.text.trim().isEmpty
           ? 'https://1.1.1.1/dns-query'
           : _remoteDnsCtrl.text.trim(),
@@ -104,7 +186,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await widget.controller.updateSettings(updated, reloadCore: true);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('核心与网络参数已保存生效')),
+        const SnackBar(content: Text('核心与网络参数已保存')),
       );
     }
   }
@@ -233,6 +315,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     color: mc.inkPrimary,
                   ),
                 ),
+                const SizedBox(height: 3),
+                Text(
+                  '运行中切换需断开重连后生效',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.5,
+                    color: mc.inkSecondary,
+                  ),
+                ),
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
@@ -257,13 +348,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _DetectionStatusRow(
                   label: '内嵌动态库',
                   detected: detectedFfi != null,
-                  detail: detectedFfi ?? '未找到 (可通过 ./scripts/build_core.sh 构建)',
+                  detail: _displayPath(detectedFfi) ??
+                      '未找到 (可通过 ./scripts/build_core.sh 构建)',
                 ),
                 const SizedBox(height: 10),
                 _DetectionStatusRow(
                   label: '外部可执行文件',
                   detected: detectedBin != null,
-                  detail: detectedBin ??
+                  detail: _displayPath(detectedBin) ??
                       '未找到核心，请到「核心管理」下载，或在此指定路径',
                 ),
                 const SizedBox(height: 12),
@@ -272,8 +364,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Expanded(
                       child: TextField(
                         controller: _customLibCtrl,
+                        focusNode: _focusOf(_customLibCtrl),
                         decoration: const InputDecoration(
-                          labelText: '自定义 libboxcore 动态库路径 (可选)',
+                          labelText: '自定义 libboxcore 动态库路径 (可选，重启后生效)',
                         ),
                       ),
                     ),
@@ -281,6 +374,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Expanded(
                       child: TextField(
                         controller: _externalBinCtrl,
+                        focusNode: _focusOf(_externalBinCtrl),
                         decoration: const InputDecoration(
                           labelText: '自定义外部 sing-box 可执行路径 (可选)',
                         ),
@@ -303,6 +397,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: TextField(
                       controller: _mixedPortCtrl,
+                      focusNode: _focusOf(_mixedPortCtrl),
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
                         labelText: 'Mixed 混合代理端口 (HTTP + SOCKS5)',
@@ -313,6 +408,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: TextField(
                       controller: _clashPortCtrl,
+                      focusNode: _focusOf(_clashPortCtrl),
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(
                         labelText: 'Clash API 本地控制端口',
@@ -382,6 +478,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: TextField(
                       controller: _tunMtuCtrl,
+                      focusNode: _focusOf(_tunMtuCtrl),
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(labelText: 'TUN MTU'),
                     ),
@@ -422,6 +519,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: TextField(
                       controller: _remoteDnsCtrl,
+                      focusNode: _focusOf(_remoteDnsCtrl),
                       decoration: const InputDecoration(
                         labelText: '远程代理 DNS (支持 https://, tls://, udp)',
                       ),
@@ -431,6 +529,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   Expanded(
                     child: TextField(
                       controller: _directDnsCtrl,
+                      focusNode: _focusOf(_directDnsCtrl),
                       decoration: const InputDecoration(
                         labelText: '国内直连 DNS',
                       ),
@@ -439,11 +538,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
               const SizedBox(height: 10),
-              TextField(
-                controller: _testUrlCtrl,
-                decoration: const InputDecoration(
-                  labelText: '延迟测速基准 URL (HTTP 204)',
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: TextField(
+                      controller: _testUrlCtrl,
+                      focusNode: _focusOf(_testUrlCtrl),
+                      decoration: const InputDecoration(
+                        labelText: '延迟测速基准 URL (HTTP 204)',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: _latencyTimeoutCtrl,
+                      focusNode: _focusOf(_latencyTimeoutCtrl),
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: '延迟测速超时 (ms)',
+                        hintText: '1000 - 30000',
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
