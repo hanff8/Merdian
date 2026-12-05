@@ -270,6 +270,7 @@ native/                                各平台生成的核心动态库与 macO
 - **页面不要直接 `StorageService()`**。必须用 `controller.storage`，否则会丢掉测试注入的 `overrideBaseDir`，读写宿主机真实用户目录。`TemplateDeployScreen` 已按这个方式实现。
 - 持久化文件位于应用数据目录（macOS `~/Library/Application Support/dev.merdian.singbox`、Windows `%APPDATA%\dev.merdian.singbox`、Linux `$XDG_DATA_HOME/dev.merdian.singbox`、移动端由原生 `getDataDir` 提供）：`settings.json`、`profiles.json`、`active_profile.txt`、`templates.json`、`template_variables.json`、`deploy_settings.json`，运行目录为 `<base>/runtime`。
 - 写 JSON 用「临时文件 + rename」的原子写法（`*.tmp`），新增持久化文件时沿用。
+- 落盘失败不再向上抛：`StorageService` 的目录创建与所有 `save*` 只记录 `lastWriteError`（受管环境/杀软会拦截未签名程序写 `%APPDATA%`）。`main` 用 try/catch 兜住 `initialize`，异常时仍 `runApp` 并在主界面顶部显示可关闭的启动告警条，避免白屏。
 - 会缓存表单或预览的 `StatefulWidget`（路由、模板部署、设置等）要在 `initState` 里 `controller.addListener(...)`、`dispose` 里移除，保证跨页面修改后立即同步。
 
 ### 4.4 引擎抽象与选择
@@ -403,6 +404,7 @@ bash scripts/push_and_package.sh --dry-run        # 只打印步骤，不推送�
 | Sub-Store 页空白 | 非 Windows 不支持内嵌 WebView；Windows 上检查 Node、`tool/substore/substore.js` 与端口占用 |
 | Golden 中文变方块 | 测试字体限制，不是应用问题；基准图由 `ui_snapshot_test` 注册系统字体生成 |
 | 测试挂起 | `testWidgets` 中 await 真实 IO / FFI；改用 `runAsync` / `setUpAll`，并检查 `overrideBaseDir` |
+| 启动白屏（窗口纯白、无任何界面） | 数据目录写入被系统策略/杀软拦截时，`AppController.initialize` 里的 `saveSettings` 抛 `PathAccessException`，异常发生在 `runApp` 之前 → 只有窗口没有界面。现在 `main` 用 try/catch 兜底照常进入 UI，`StorageService` 写入失败只记录 `lastWriteError` 并在顶部显示可关闭告警条；根因仍需在安全软件/受管策略里放行 Merdian 对 `%APPDATA%\dev.merdian.singbox` 的写入 |
 
 ---
 
