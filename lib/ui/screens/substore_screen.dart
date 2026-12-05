@@ -278,6 +278,7 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
         nodeBinary: s.substoreNodeBinary,
         port: s.substorePort,
         dataDir: s.substoreDataDir,
+        autoStart: s.substoreAutoStart,
       ),
     );
     if (result == null) return;
@@ -285,6 +286,7 @@ class _SubStoreScreenState extends State<SubStoreScreen> {
           nodeBinary: result.nodeBinary,
           port: result.port,
           dataDir: result.dataDir,
+          autoStart: result.autoStart,
         ));
   }
 
@@ -1299,17 +1301,74 @@ class _ToolButton extends StatelessWidget {
   }
 }
 
+/// 设置对话框里的开关行：标题 + 说明在左，开关贴右缘。
+class _SettingToggleRow extends StatelessWidget {
+  const _SettingToggleRow({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: mc.inkPrimary,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.5,
+                  color: mc.inkSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Switch.adaptive(
+          value: value,
+          activeTrackColor: mc.accent,
+          onChanged: onChanged,
+        ),
+      ],
+    );
+  }
+}
+
 /// 设置对话框返回的结果。
 class _SubStoreSettingsResult {
   const _SubStoreSettingsResult({
     required this.nodeBinary,
     required this.port,
     required this.dataDir,
+    required this.autoStart,
   });
 
   final String nodeBinary;
   final int port;
   final String dataDir;
+  final bool autoStart;
 }
 
 /// Sub-Store 设置对话框：指定 Node 运行时路径、服务端口与数据目录。
@@ -1318,11 +1377,13 @@ class _SubStoreSettingsDialog extends StatefulWidget {
     required this.nodeBinary,
     required this.port,
     required this.dataDir,
+    required this.autoStart,
   });
 
   final String nodeBinary;
   final int port;
   final String dataDir;
+  final bool autoStart;
 
   @override
   State<_SubStoreSettingsDialog> createState() =>
@@ -1336,6 +1397,7 @@ class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
       TextEditingController(text: widget.port.toString());
   late final TextEditingController _dataCtrl =
       TextEditingController(text: widget.dataDir);
+  late bool _autoStart = widget.autoStart;
   String? _error;
 
   @override
@@ -1357,6 +1419,7 @@ class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
       nodeBinary: _nodeCtrl.text.trim(),
       port: port,
       dataDir: _dataCtrl.text.trim(),
+      autoStart: _autoStart,
     ));
   }
 
@@ -1408,6 +1471,13 @@ class _SubStoreSettingsDialogState extends State<_SubStoreSettingsDialog> {
                   labelText: '数据目录（留空使用默认）',
                   hintText: '例如 D:/Merdian/substore-data',
                 ),
+              ),
+              const SizedBox(height: 12),
+              _SettingToggleRow(
+                title: '开机自动启动',
+                subtitle: '启动 Merdian 时自动拉起 Sub-Store 服务',
+                value: _autoStart,
+                onChanged: (v) => setState(() => _autoStart = v),
               ),
               if (_error != null) ...[
                 const SizedBox(height: 12),
