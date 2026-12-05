@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../models/app_settings.dart';
+import '../models/dns_route_options.dart';
 import 'dns_route_builder.dart';
 
 /// 配置策略：所有配置合成路径（精简合成、分组增强模板、原生 JSON、
@@ -187,6 +188,7 @@ Map<String, dynamic> buildGeneratedDnsBlock(
   required bool hasNodes,
   required String? proxyTag,
   bool requireExistingTags = false,
+  Iterable<Map> outbounds = const <Map>[],
 }) {
   // 服务器 tag 取设置里记录的真实 tag（精简合成与分组模板的默认值就是
   // dns-direct / dns-remote / dns-local，输出不变）。
@@ -206,9 +208,44 @@ Map<String, dynamic> buildGeneratedDnsBlock(
       ),
     {'type': 'local', 'tag': localTag},
   ];
+
+  // 自定义服务器追加在内置三项之后。同名 tag 以内置角色为准（内置 tag 是
+  // dnsFinal / 规则前缀的默认目标，被覆盖会让引用语义错位），重复的只保留
+  // 第一条，保证 `servers` 里没有重复 tag。
+  //
+  // fakeip 服务器在 sing-box 1.14 是自包含的 typed server，不需要额外的
+  // `dns.fakeip` 根配置（旧版写法已随 1.12 迁移移除）。
+  final customServers = <CustomDnsServer>[
+    for (final custom in settings.customDnsServers)
+      if (custom.enabled && custom.isUsable) custom,
+  ];
   final serverTags = <String>{
     for (final server in servers) server['tag'] as String,
+    for (final custom in customServers) custom.tag.trim(),
   };
+  // 自定义服务器的 detour 也要过「空 direct 出站」检查。精简合成没有把
+  // 出站传进来，用一条合成的空 direct 兜底：生成配置里的 direct 出站
+  // 恒为空，指向它的 detour 必须省略。
+  final detourOutbounds = outbounds.isNotEmpty
+      ? outbounds
+      : const <Map>[
+          {'type': 'direct', 'tag': logicalDirectTag},
+          // 精简配置一定有一个叫 proxy 的 selector（没有节点时它只含
+          // direct），自定义服务器的 detour 指向它是合法的。
+          {'type': 'selector', 'tag': logicalProxyTag},
+        ];
+  final emittedTags = <String>{for (final server in servers) server['tag'] as String};
+  for (final custom in customServers) {
+    final tag = custom.tag.trim();
+    if (!emittedTags.add(tag)) continue;
+    servers.add(
+      buildCustomDnsServerEntry(
+        custom,
+        outbounds: detourOutbounds,
+        serverTags: serverTags,
+      ),
+    );
+  }
 
   final rules = <Map<String, dynamic>>[];
   for (final rule in <Map<String, dynamic>>[
@@ -255,6 +292,7 @@ Map<String, dynamic> buildGeneratedRouteBlock(
   String? directTag = logicalDirectTag,
   Set<String> outboundTags = const <String>{},
   bool requireExistingTags = false,
+  Iterable<Map> outbounds = const <Map>[],
 }) {
   final rules = <Map<String, dynamic>>[];
   for (final rule in <Map<String, dynamic>>[
@@ -296,12 +334,60 @@ Map<String, dynamic> buildGeneratedRouteBlock(
     );
   }
 
+  final ruleSets = <Map<String, dynamic>>[];
+  final emittedRuleSetTags = <String>{};
+  for (final entry in settings.routeRuleSets) {
+    if (!entry.enabled) continue;
+    final built = buildRouteRuleSetEntry(
+      entry,
+      outbounds: outbounds,
+      outboundTags: outboundTags,
+      requireExistingTags: requireExistingTags,
+    );
+    if (built == null) continue;
+    if (!emittedRuleSetTags.add(built['tag'] as String)) continue;
+    ruleSets.add(built);
+  }
+
+  // default_domain_resolver 只能指向本块真实生成的服务器：设置里指定的
+  // 解析器不存在时退回直连服务器，否则内核 start 报 server not found。
+  final resolverTags = <String>{
+    settings.effectiveDnsDirectServerTag,
+    settings.effectiveDnsLocalServerTag,
+    if (hasNodes) settings.effectiveDnsRemoteServerTag,
+    for (final custom in settings.customDnsServers)
+      if (custom.enabled && custom.isUsable) custom.tag.trim(),
+  };
+  final wantedResolver = settings.routeDefaultDomainResolver.trim();
+  final defaultResolver =
+      wantedResolver.isNotEmpty && resolverTags.contains(wantedResolver)
+          ? wantedResolver
+          : settings.effectiveDnsDirectServerTag;
+
   return {
     'auto_detect_interface': settings.routeAutoDetectInterface,
     // DNS 关闭时不能引用不存在的 dns-direct，否则内核校验失败。
     // tag 取设置里的直连服务器名：导入配置后它可能不叫 dns-direct。
-    if (settings.dnsEnabled)
-      'default_domain_resolver': settings.effectiveDnsDirectServerTag,
+    if (settings.dnsEnabled) 'default_domain_resolver': defaultResolver,
+    if (settings.routeFindProcess) 'find_process': true,
+    if (settings.routeOverrideAndroidVpn) 'override_android_vpn': true,
+    if (settings.routeDefaultInterface.trim().isNotEmpty)
+      'default_interface': settings.routeDefaultInterface.trim(),
+    if (settings.routeDefaultMark > 0)
+      'default_mark': settings.routeDefaultMark,
+    // default_network_strategy 与 default_interface 互斥（内核会拒绝同时
+    // 出现）。用户显式指定了网卡时以网卡为准，省略网络策略。
+    if (settings.routeDefaultNetworkStrategy.trim().isNotEmpty &&
+        settings.routeDefaultInterface.trim().isEmpty)
+      'default_network_strategy': settings.routeDefaultNetworkStrategy.trim(),
+    if (settings.routeDefaultNetworkType.isNotEmpty)
+      'default_network_type': settings.routeDefaultNetworkType,
+    if (settings.routeDefaultFallbackNetworkType.isNotEmpty)
+      'default_fallback_network_type':
+          settings.routeDefaultFallbackNetworkType,
+    if (settings.routeDefaultFallbackDelay.trim().isNotEmpty)
+      'default_fallback_delay': settings.routeDefaultFallbackDelay.trim(),
+    if (ruleSets.isNotEmpty) 'rule_set': ruleSets,
     'rules': rules,
     'final': routeFinal,
   };
@@ -436,7 +522,7 @@ Map<String, dynamic> buildDnsServer({
     final isHttps = lower.startsWith('https://');
     final uri = Uri.parse(trimmed);
     final serverHost = uri.host.isEmpty ? '1.1.1.1' : uri.host;
-    final isIp = _looksLikeIp(serverHost);
+    final isIp = isIpAddress(serverHost);
     final path = uri.path.isEmpty || uri.path == '/' ? '/dns-query' : uri.path;
     return {
       'type': isHttps ? 'https' : 'tls',
@@ -459,7 +545,7 @@ Map<String, dynamic> buildDnsServer({
   final parts = cleanHost.split(':');
   final host = parts.first.isEmpty ? '223.5.5.5' : parts.first;
   final port = parts.length == 2 ? int.tryParse(parts[1]) : null;
-  final isIp = _looksLikeIp(host);
+  final isIp = isIpAddress(host);
 
   return {
     'type': 'udp',
@@ -471,29 +557,37 @@ Map<String, dynamic> buildDnsServer({
   };
 }
 
-bool _looksLikeIp(String host) {
+/// 裸 IP 判定（IPv4 点分十进制或含冒号的 IPv6）。
+bool isIpAddress(String host) {
   final ipv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');
   return ipv4.hasMatch(host) || host.contains(':');
 }
 
+/// 已知公共 DNS 的 IP → 证书域名；未知的裸 IP 返回 null。
+///
+/// 自定义 DoH 服务器用：猜错 SNI 会让证书校验失败、整个解析挂掉，
+/// 所以未知 IP 宁可交给内核按 IP 校验证书，也不套用 cloudflare 的域名。
+String? knownDnsTlsServerName(String host) => _knownDnsIps[host];
+
 /// 已知公共 DNS 的 IP → 证书域名。
 String _dohServerName(String host) {
-  const knownIps = <String, String>{
-    '1.1.1.1': 'cloudflare-dns.com',
-    '1.0.0.1': 'cloudflare-dns.com',
-    '8.8.8.8': 'dns.google',
-    '8.8.4.4': 'dns.google',
-    '9.9.9.9': 'dns.quad9.net',
-    '149.112.112.112': 'dns.quad9.net',
-    '208.67.222.222': 'doh.opendns.com',
-    '208.67.220.220': 'doh.opendns.com',
-    '223.5.5.5': 'dns.alidns.com',
-    '119.29.29.29': 'doh.pub',
-  };
-  final mapped = knownIps[host];
+  final mapped = knownDnsTlsServerName(host);
   if (mapped != null) return mapped;
-  return _looksLikeIp(host) ? 'cloudflare-dns.com' : host;
+  return isIpAddress(host) ? 'cloudflare-dns.com' : host;
 }
+
+const Map<String, String> _knownDnsIps = <String, String>{
+  '1.1.1.1': 'cloudflare-dns.com',
+  '1.0.0.1': 'cloudflare-dns.com',
+  '8.8.8.8': 'dns.google',
+  '8.8.4.4': 'dns.google',
+  '9.9.9.9': 'dns.quad9.net',
+  '149.112.112.112': 'dns.quad9.net',
+  '208.67.222.222': 'doh.opendns.com',
+  '208.67.220.220': 'doh.opendns.com',
+  '223.5.5.5': 'dns.alidns.com',
+  '119.29.29.29': 'doh.pub',
+};
 
 /// 把当前设置覆盖到任意配置上，返回新的 Map（不修改入参）。
 ///
@@ -589,29 +683,76 @@ void _replaceProfileDnsRoute(Map<String, dynamic> root, AppSettings settings) {
       hasNodes: proxyTag != null,
       proxyTag: proxyTag,
       requireExistingTags: true,
+      outbounds: outbounds,
     );
     root['dns'] = dns;
     _dropStaleDomainResolvers(root, dns);
   }
 
-  // route 里的其他字段（rule_set、geoip、default_interface 等）不属于
-  // 「规则」，原样保留，只替换规则与最终出口。
+  // route 里的其他字段（geoip、default_interface 等）不属于「规则」，
+  // 原样保留，只替换规则与最终出口。rule_set 由设置生成，但原配置里
+  // 未被同名条目覆盖的定义也保留下来：它们不影响运行时，删掉反而会让
+  // 用户以为规则集丢了。
   final route = root['route'] is Map
       ? Map<String, dynamic>.from(root['route'] as Map)
       : <String, dynamic>{};
+  final preservedRuleSets = _asMapList(route['rule_set']);
+  final generated = buildGeneratedRouteBlock(
+    settings,
+    hasNodes: proxyTag != null,
+    proxyTag: proxyTag,
+    directTag: directTag,
+    outboundTags: outboundTags,
+    requireExistingTags: true,
+    outbounds: outbounds,
+  );
+  final generatedRuleSets = _asMapList(generated.remove('rule_set'));
+  final mergedRuleSets = _mergeRuleSets(preservedRuleSets, generatedRuleSets);
   route
     ..remove('default_domain_resolver')
-    ..addAll(
-      buildGeneratedRouteBlock(
-        settings,
-        hasNodes: proxyTag != null,
-        proxyTag: proxyTag,
-        directTag: directTag,
-        outboundTags: outboundTags,
-        requireExistingTags: true,
-      ),
-    );
+    ..addAll(generated);
+  if (mergedRuleSets.isEmpty) {
+    route.remove('rule_set');
+  } else {
+    route['rule_set'] = mergedRuleSets;
+  }
   root['route'] = route;
+}
+
+/// 按 tag 合并规则集。
+///
+/// [preferGenerated] 为 true（「覆盖原配置」）时同名条目用生成结果替换；
+/// 为 false（混合模式）时原配置优先，只追加设置里新增的条目——原配置的
+/// 条目可能带界面没有的扩展字段，整体替换会丢数据。
+List<Map<String, dynamic>> _mergeRuleSets(
+  List<Map<String, dynamic>> preserved,
+  List<Map<String, dynamic>> generated, {
+  bool preferGenerated = true,
+}) {
+  if (generated.isEmpty) return preserved;
+  final generatedByTag = <String, Map<String, dynamic>>{
+    for (final entry in generated)
+      if (entry['tag'] is String) entry['tag'] as String: entry,
+  };
+  final merged = <Map<String, dynamic>>[];
+  final seen = <String>{};
+  for (final entry in preserved) {
+    final tag = entry['tag'];
+    if (tag is! String) {
+      merged.add(entry);
+      continue;
+    }
+    if (!seen.add(tag)) continue;
+    merged.add(
+      preferGenerated ? (generatedByTag[tag] ?? entry) : entry,
+    );
+  }
+  for (final entry in generated) {
+    final tag = entry['tag'];
+    if (tag is! String || !seen.add(tag)) continue;
+    merged.add(entry);
+  }
+  return merged;
 }
 
 /// 丢弃指向已不存在 DNS 服务器的 `domain_resolver`。
@@ -708,6 +849,33 @@ void _overlayRoute(Map<String, dynamic> root, AppSettings settings) {
       : <String, dynamic>{};
   route['auto_detect_interface'] = settings.routeAutoDetectInterface;
 
+  // 混合模式只「加」不「删」：这些字段的默认值表示「未配置」，原配置里
+  // 已有的值（可能来自导入时无法映射的写法）保持不变，避免把用户配置
+  // 悄悄改掉。
+  if (settings.routeFindProcess) route['find_process'] = true;
+  if (settings.routeOverrideAndroidVpn) route['override_android_vpn'] = true;
+  if (settings.routeDefaultInterface.trim().isNotEmpty) {
+    route['default_interface'] = settings.routeDefaultInterface.trim();
+  }
+  if (settings.routeDefaultMark > 0) {
+    route['default_mark'] = settings.routeDefaultMark;
+  }
+  if (settings.routeDefaultNetworkStrategy.trim().isNotEmpty &&
+      settings.routeDefaultInterface.trim().isEmpty) {
+    route['default_network_strategy'] =
+        settings.routeDefaultNetworkStrategy.trim();
+  }
+  if (settings.routeDefaultNetworkType.isNotEmpty) {
+    route['default_network_type'] = settings.routeDefaultNetworkType;
+  }
+  if (settings.routeDefaultFallbackNetworkType.isNotEmpty) {
+    route['default_fallback_network_type'] =
+        settings.routeDefaultFallbackNetworkType;
+  }
+  if (settings.routeDefaultFallbackDelay.trim().isNotEmpty) {
+    route['default_fallback_delay'] = settings.routeDefaultFallbackDelay.trim();
+  }
+
   final rules = _asMapList(route['rules']);
   final seen = <String>{for (final rule in rules) canonicalJson(rule)};
   final outbounds = _asMapList(root['outbounds']);
@@ -744,6 +912,26 @@ void _overlayRoute(Map<String, dynamic> root, AppSettings settings) {
       outboundTags.contains(wanted) ||
       route['final'] == null) {
     route['final'] = wanted;
+  }
+
+  // 规则集按 tag 合并：原配置自带的定义优先（可能带界面没有的扩展字段），
+  // 设置里新增的追加在后面。
+  final customRuleSets = <Map<String, dynamic>>[];
+  for (final entry in settings.routeRuleSets) {
+    if (!entry.enabled) continue;
+    final built = buildRouteRuleSetEntry(
+      entry,
+      outbounds: outbounds,
+      outboundTags: outboundTags,
+    );
+    if (built != null) customRuleSets.add(built);
+  }
+  if (customRuleSets.isNotEmpty) {
+    route['rule_set'] = _mergeRuleSets(
+      _asMapList(route['rule_set']),
+      customRuleSets,
+      preferGenerated: false,
+    );
   }
   root['route'] = route;
 }

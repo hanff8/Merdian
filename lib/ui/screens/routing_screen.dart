@@ -1,14 +1,13 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 
-import '../../core/config/config_importer.dart';
 import '../../core/config/dns_route_builder.dart';
 import '../../core/models/app_settings.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/dns_settings_panel.dart';
 import '../widgets/merdian_components.dart';
 import '../widgets/route_config_editor.dart';
+import '../widgets/route_strategy_panel.dart';
 
 /// DNS 与路由的集中配置页。
 ///
@@ -269,145 +268,30 @@ class _RoutingScreenState extends State<RoutingScreen>
   // ---------------------------------------------------------------------------
 
   Widget _buildDnsSettingsTab() {
-    final mc = context.mc;
-    final s = _settings;
-    final locked = _isHybrid;
-    return ListView(
-      padding: const EdgeInsets.all(22),
-      children: [
-        if (locked) ...[
-          const _HybridModeNotice(),
-          const SizedBox(height: 12),
-        ],
-        _SectionCard(
-          title: '原配置的 DNS 与路由',
-          children: [
-            _ToggleRow(
-              title: '覆盖原配置的 DNS 与路由',
-              subtitle:
-                  '开启后运行时配置的 DNS 与路由规则完全由本页设置生成，忽略导入配置文件中的对应部分；'
-                  '关闭时在本页规则之外保留原配置自带的规则。仅对导入的 JSON / 模板配置有效',
-              value: s.overrideProfileDnsRoute,
-              onChanged: (v) =>
-                  _persist(s.copyWith(overrideProfileDnsRoute: v)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        _SectionCard(
-          title: 'DNS 解析总控',
-          children: [
-            _ToggleRow(
-              title: '启用自定义 DNS',
-              subtitle: '关闭后仅使用系统默认解析，不应用下方任何 DNS 规则',
-              value: s.dnsEnabled,
-              onChanged: (v) => _persist(s.copyWith(dnsEnabled: v)),
-            ),
-            const SizedBox(height: 10),
-            _ToggleRow(
-              title: '独立 DNS 缓存',
-              subtitle: '为不同解析路径维护独立缓存，避免本地与远程结果相互污染',
-              value: s.dnsIndependentCache,
-              onChanged: (v) => _persist(s.copyWith(dnsIndependentCache: v)),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        _SectionCard(
-          title: '最终 DNS 与服务器',
-          children: [
-            Text(
-              '最终 DNS（未命中任何 DNS 规则时使用）',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: locked ? mc.inkSecondary : mc.inkPrimary,
-              ),
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              initialValue: _dnsFinalOrDefault(s.dnsFinal),
-              decoration: const InputDecoration(labelText: '最终 DNS 出口'),
-              items: _dnsFinalOptions(s)
-                  .map(
-                    (v) => DropdownMenuItem(
-                      value: v,
-                      child: Text(_dnsFinalLabel(s, v)),
-                    ),
-                  )
-                  .toList(),
-              onChanged: locked
-                  ? null
-                  : (v) {
-                      if (v != null) _persist(s.copyWith(dnsFinal: v));
-                    },
-            ),
-            const SizedBox(height: 10),
-            _ReadOnlyField(
-              label: '远程代理 DNS（生成配置）',
-              value: _dnsAddressFor(s.effectiveDnsRemoteServerTag, s.remoteDns),
-              muted: locked,
-            ),
-            const SizedBox(height: 10),
-            _ReadOnlyField(
-              label: '国内直连 DNS（生成配置）',
-              value: _dnsAddressFor(s.effectiveDnsDirectServerTag, s.directDns),
-              muted: locked,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '这两项只影响由 App 生成的配置。导入的 JSON / 模板配置自带 DNS 服务器，'
-              '应用时不会覆盖你在这里填的值，运行时以配置文件为准。',
-              style: TextStyle(fontSize: 10.5, color: mc.inkMuted),
-            ),
-          ],
-        ),
-      ],
+    return DnsSettingsPanel(
+      controller: widget.controller,
+      dnsFinalOptions: _dnsFinalOptions,
+      dnsFinalLabel: _dnsFinalLabel,
     );
   }
 
-  /// 「远程 / 直连 DNS」字段该显示的地址。
+  /// 最终 DNS 出口的候选值：三个角色真实生效的 tag、启用的自定义服务器
+  /// tag，外加当前值本身。
   ///
-  /// 生成配置模式：直接显示设置里的 [fallback]（`remoteDns` / `directDns`），
-  /// 这两个值就是生成配置的输入。
-  ///
-  /// 混合模式：运行时 DNS 来自导入的配置文件，设置里的值根本不生效，显示它
-  /// 就是误导。改为从当前生效配置里按真实 tag 回读服务器地址，找不到就交给
-  /// [_ReadOnlyField] 显示「—」。
-  String _dnsAddressFor(String tag, String fallback) {
-    if (!_isHybrid) return fallback;
-    final raw = widget.controller.buildActiveConfigJson();
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return '';
-      return dnsServerAddressForTag(
-            Map<String, dynamic>.from(decoded),
-            tag,
-          ) ??
-          '';
-    } on FormatException {
-      return '';
-    }
-  }
-
-  /// 最终 DNS 出口的候选值：三个角色真实生效的 tag，外加当前值本身。
-  ///
-  /// 当前值可能来自导入配置（例如 `final: 'dns-hk'`），不在三个角色里，
+  /// 当前值可能来自导入配置（例如 `final: 'dns-hk'`），不在候选里，
   /// 必须保留它，否则下拉框会显示空白并把设置悄悄改掉。
   List<String> _dnsFinalOptions(AppSettings s) {
     final base = <String>{
       s.effectiveDnsRemoteServerTag,
       s.effectiveDnsDirectServerTag,
       s.effectiveDnsLocalServerTag,
+      for (final server in s.customDnsServers)
+        if (server.enabled && server.tag.trim().isNotEmpty) server.tag.trim(),
     }.toList(growable: false);
     final current = s.dnsFinal;
     if (current.isEmpty || base.contains(current)) return base;
     return [current, ...base];
   }
-
-  String _dnsFinalOrDefault(String v) =>
-      v.isEmpty ? _settings.effectiveDnsRemoteServerTag : v;
 
   /// `远程 (dns-remote)` 这种带角色名的文案；非角色 tag 原样显示。
   String _dnsFinalLabel(AppSettings s, String tag) {
@@ -492,62 +376,10 @@ class _RoutingScreenState extends State<RoutingScreen>
   // ---------------------------------------------------------------------------
 
   Widget _buildRouteStrategyTab() {
-    final mc = context.mc;
-    final s = _settings;
-    final locked = _isHybrid;
-    return ListView(
-      padding: const EdgeInsets.all(22),
-      children: [
-        if (locked) ...[
-          const _HybridModeNotice(),
-          const SizedBox(height: 12),
-        ],
-        _SectionCard(
-          title: '默认出站策略',
-          children: [
-            Text(
-              '最终出站（未命中任何路由规则时使用）',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: locked ? mc.inkSecondary : mc.inkPrimary,
-              ),
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(
-              isExpanded: true,
-              initialValue: _routeFinalOrDefault(s.routeFinal),
-              decoration: const InputDecoration(labelText: '最终出站'),
-              items: _routeFinalOptions(s)
-                  .map(
-                    (v) => DropdownMenuItem(
-                      value: v,
-                      child: Text(_routeFinalLabel(s, v)),
-                    ),
-                  )
-                  .toList(),
-              onChanged: locked
-                  ? null
-                  : (v) {
-                      if (v != null) _persist(s.copyWith(routeFinal: v));
-                    },
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        _SectionCard(
-          title: '接口探测',
-          children: [
-            _ToggleRow(
-              title: '自动探测出口网络接口',
-              subtitle: '自动绑定默认网卡，避免多网卡环境下流量从错误接口发出',
-              value: s.routeAutoDetectInterface,
-              onChanged: (v) =>
-                  _persist(s.copyWith(routeAutoDetectInterface: v)),
-            ),
-          ],
-        ),
-      ],
+    return RouteStrategyPanel(
+      controller: widget.controller,
+      routeFinalOptions: _routeFinalOptions,
+      routeFinalLabel: _routeFinalLabel,
     );
   }
 
@@ -563,9 +395,6 @@ class _RoutingScreenState extends State<RoutingScreen>
     }
     return [current, ...base];
   }
-
-  String _routeFinalOrDefault(String v) =>
-      v.isEmpty ? _settings.effectiveRouteProxyOutboundTag : v;
 
   String _routeFinalLabel(AppSettings s, String tag) {
     if (tag == s.effectiveRouteProxyOutboundTag) return '代理 ($tag)';
@@ -1063,135 +892,6 @@ class _SegmentedTabBarState extends State<_SegmentedTabBar> {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({required this.title, required this.children});
-
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    return MerdianCard(
-      radius: 12,
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          MerdianSectionHeader(title: title),
-          const SizedBox(height: 10),
-          ...children,
-        ],
-      ),
-    );
-  }
-}
-
-/// 统一设置行：左侧标题与说明，右侧开关对齐到卡片右缘。
-class _ToggleRow extends StatelessWidget {
-  const _ToggleRow({
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: mc.inkPrimary,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                subtitle,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  height: 1.5,
-                  color: mc.inkSecondary,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 14),
-        Switch.adaptive(
-          value: value,
-          activeTrackColor: mc.accent,
-          onChanged: onChanged,
-        ),
-      ],
-    );
-  }
-}
-
-class _ReadOnlyField extends StatelessWidget {
-  const _ReadOnlyField({
-    required this.label,
-    required this.value,
-    this.muted = false,
-  });
-
-  final String label;
-  final String value;
-
-  /// 混合模式下这些值来自配置文件、不归本页管，整体压暗以示只读。
-  final bool muted;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.w500,
-            color: muted ? mc.inkMuted : mc.inkSecondary,
-          ),
-        ),
-        const SizedBox(height: 5),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: mc.surfaceRecessed,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: mc.border),
-          ),
-          child: Text(
-            value.isEmpty ? '—' : value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: MerdianTheme.mono(
-              size: 12,
-              color: muted ? mc.inkMuted : mc.inkPrimary,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }

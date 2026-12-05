@@ -20,6 +20,7 @@
 //     从运行配置里读，而不是把它写进设置。
 
 import '../models/app_settings.dart';
+import '../models/dns_route_options.dart';
 import 'config_policy.dart';
 import 'dns_route_builder.dart';
 
@@ -103,9 +104,16 @@ ConfigImportResult importDnsRouteFromConfig(
   var directDnsTag = AppSettings.defaultDnsDirectServerTag;
   var remoteDnsTag = AppSettings.defaultDnsRemoteServerTag;
   var localDnsTag = AppSettings.defaultDnsLocalServerTag;
+  // 归不进 direct / remote / local 三角色的服务器不能丢：它们是用户在配置
+  // 里真实定义、规则可能引用的服务器。统一收进自定义服务器列表，界面上
+  // 可以查看、启用/禁用与编辑。
+  final customDnsServers = <CustomDnsServer>[];
 
   if (dnsMap == null) {
-    settings = settings.copyWith(dnsEnabled: false);
+    settings = settings.copyWith(
+      dnsEnabled: false,
+      customDnsServers: const [],
+    );
     notes.add('配置文件没有 dns 块，已关闭自定义 DNS');
   } else {
     for (final server in _mapList(dnsMap['servers'])) {
@@ -118,9 +126,12 @@ ConfigImportResult importDnsRouteFromConfig(
         outboundTypes: outboundTypes,
       );
       if (role == null) {
-        notes.add(
-          'DNS 服务器「${tag.isEmpty ? '(无 tag)' : tag}」无法对应到界面中的'
-          '远程 / 直连 / 本地角色，已保持原设置',
+        if (tag.isEmpty) {
+          notes.add('DNS 服务器缺少 tag，已忽略');
+          continue;
+        }
+        customDnsServers.add(
+          _customDnsServerFromMap(server, customDnsServers.length + 1),
         );
         continue;
       }
@@ -140,6 +151,7 @@ ConfigImportResult importDnsRouteFromConfig(
       dnsLocalServerTag: localDnsTag,
       dnsIndependentCache: dnsMap['independent_cache'] == true,
       dnsFinal: _nonEmptyString(dnsMap['final']) ?? base.dnsFinal,
+      customDnsServers: customDnsServers,
       dnsRules: _importDnsRules(
         _mapList(dnsMap['rules']),
         directTag: directDnsTag,
@@ -156,6 +168,19 @@ ConfigImportResult importDnsRouteFromConfig(
   var routeFinal = base.routeFinal;
   var autoDetect = base.routeAutoDetectInterface;
   var routeRules = base.routeRules;
+  // 扩展 route 字段的缺省值：配置里没有就回到「不输出」的默认态，而不是
+  // 沿用 base 里的旧值——混合模式下这些值会被合并进运行配置，沿用旧值等于
+  // 把上一份配置的设置悄悄塞进当前配置。
+  var findProcess = false;
+  var overrideAndroidVpn = false;
+  var defaultInterface = '';
+  var defaultMark = 0;
+  var defaultDomainResolver = '';
+  var defaultNetworkStrategy = '';
+  var defaultNetworkType = const <String>[];
+  var defaultFallbackNetworkType = const <String>[];
+  var defaultFallbackDelay = '';
+  var routeRuleSets = const <RouteRuleSetEntry>[];
   final routeRaw = config['route'];
   if (routeRaw is Map) {
     final route = Map<String, dynamic>.from(routeRaw);
@@ -167,6 +192,20 @@ ConfigImportResult importDnsRouteFromConfig(
     }
     final detect = route['auto_detect_interface'];
     if (detect is bool) autoDetect = detect;
+    findProcess = route['find_process'] == true;
+    overrideAndroidVpn = route['override_android_vpn'] == true;
+    defaultInterface = _nonEmptyString(route['default_interface']) ?? '';
+    defaultMark = (route['default_mark'] as num?)?.toInt() ?? 0;
+    defaultDomainResolver =
+        _nonEmptyString(route['default_domain_resolver']) ?? '';
+    defaultNetworkStrategy =
+        _nonEmptyString(route['default_network_strategy']) ?? '';
+    defaultNetworkType = _stringList(route['default_network_type']);
+    defaultFallbackNetworkType =
+        _stringList(route['default_fallback_network_type']);
+    defaultFallbackDelay =
+        _nonEmptyString(route['default_fallback_delay']) ?? '';
+    routeRuleSets = _importRouteRuleSets(_mapList(route['rule_set']));
     routeRules = _importRouteRules(
       _mapList(route['rules']),
       outboundTypes: outboundTypes,
@@ -180,6 +219,16 @@ ConfigImportResult importDnsRouteFromConfig(
   settings = settings.copyWith(
     routeFinal: routeFinal,
     routeAutoDetectInterface: autoDetect,
+    routeFindProcess: findProcess,
+    routeOverrideAndroidVpn: overrideAndroidVpn,
+    routeDefaultInterface: defaultInterface,
+    routeDefaultMark: defaultMark,
+    routeDefaultDomainResolver: defaultDomainResolver,
+    routeDefaultNetworkStrategy: defaultNetworkStrategy,
+    routeDefaultNetworkType: defaultNetworkType,
+    routeDefaultFallbackNetworkType: defaultFallbackNetworkType,
+    routeDefaultFallbackDelay: defaultFallbackDelay,
+    routeRuleSets: routeRuleSets,
     routeRules: routeRules,
     routeProxyOutboundTag:
         proxyOutboundTag ?? AppSettings.defaultRouteProxyOutboundTag,
@@ -223,14 +272,66 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
     return tag;
   }
 
-  // 最终出口必须落在精简配置真实存在的 tag 上：约定名之外的值（例如分组
-  // 模板的 `final` 选择器）在精简配置里并不存在，只能退到代理/远程。
+  // 自定义服务器会被原样带进精简配置（buildGeneratedDnsBlock 会输出它们），
+  // 因此它们的 tag 在生成配置里同样真实存在。
+  final customServerTags = <String>{
+    for (final server in settings.customDnsServers)
+      if (server.tag.trim().isNotEmpty) server.tag.trim(),
+  };
+  final safeDnsTags = <String>{
+    AppSettings.defaultDnsDirectServerTag,
+    AppSettings.defaultDnsRemoteServerTag,
+    AppSettings.defaultDnsLocalServerTag,
+    ...customServerTags,
+  };
+
+  /// 解析器 tag：只保留生成配置里真实存在的服务器，其余清空。
+  String safeResolver(String tag) {
+    if (tag.trim().isEmpty) return '';
+    final mapped = mapDnsServer(tag);
+    return safeDnsTags.contains(mapped) ? mapped : '';
+  }
+
+  /// 拨号出站 tag：生成配置里只有 proxy / direct；direct 是空出站，
+  /// 构建器会省略指向它的 detour。其余 tag 一律清空，避免悬空引用。
+  String safeDetour(String tag) {
+    if (tag.trim().isEmpty) return '';
+    final mapped = tag == oldProxy
+        ? AppSettings.defaultRouteProxyOutboundTag
+        : tag == oldDirect
+            ? logicalDirectTag
+            : tag;
+    if (mapped == AppSettings.defaultRouteProxyOutboundTag) return mapped;
+    if (mapped == logicalDirectTag) return mapped;
+    return '';
+  }
+
+  var customChanged = false;
+  final customDnsServers = <CustomDnsServer>[];
+  for (final server in settings.customDnsServers) {
+    final detour = safeDetour(server.detour);
+    final resolver = safeResolver(server.domainResolver);
+    if (detour != server.detour || resolver != server.domainResolver) {
+      customChanged = true;
+    }
+    customDnsServers.add(
+      server.copyWith(detour: detour, domainResolver: resolver),
+    );
+  }
+
+  var ruleSetsChanged = false;
+  final routeRuleSets = <RouteRuleSetEntry>[];
+  for (final entry in settings.routeRuleSets) {
+    final detour = safeDetour(entry.downloadDetour);
+    if (detour != entry.downloadDetour) ruleSetsChanged = true;
+    routeRuleSets.add(entry.copyWith(downloadDetour: detour));
+  }
+
+  // 最终出口必须落在精简配置真实存在的 tag 上：约定名与自定义服务器之外
+  // 的值（例如分组模板的 `final` 选择器）在精简配置里并不存在，只能退到
+  // 远程 DNS。
   final dnsFinal = switch (mapDnsServer(settings.dnsFinal)) {
-    final value
-        when value == AppSettings.defaultDnsDirectServerTag ||
-            value == AppSettings.defaultDnsRemoteServerTag ||
-            value == AppSettings.defaultDnsLocalServerTag =>
-      value,
+    final value when safeDnsTags.contains(value) => value,
     _ => AppSettings.defaultDnsRemoteServerTag,
   };
   final routeFinal = switch (settings.routeFinal) {
@@ -241,10 +342,15 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
       value == oldProxy ? logicalProxyTag : value,
     _ => logicalProxyTag,
   };
+  final defaultDomainResolver =
+      safeResolver(settings.routeDefaultDomainResolver);
 
   if (tagsUnchanged &&
+      !customChanged &&
+      !ruleSetsChanged &&
       dnsFinal == settings.dnsFinal &&
-      routeFinal == settings.routeFinal) {
+      routeFinal == settings.routeFinal &&
+      defaultDomainResolver == settings.routeDefaultDomainResolver) {
     return settings;
   }
 
@@ -255,6 +361,9 @@ AppSettings resetDnsRouteTagsToGenerated(AppSettings settings) {
     dnsLocalServerTag: AppSettings.defaultDnsLocalServerTag,
     dnsFinal: dnsFinal,
     routeFinal: routeFinal,
+    routeDefaultDomainResolver: defaultDomainResolver,
+    customDnsServers: customDnsServers,
+    routeRuleSets: routeRuleSets,
     dnsRules: [
       for (final rule in settings.dnsRules)
         mapDnsServer(rule.server) == rule.server
@@ -315,6 +424,58 @@ String? _dnsSpec(Map<String, dynamic> server, String type) {
     default:
       return null;
   }
+}
+
+/// 把一条 sing-box DNS server 还原成 [CustomDnsServer]。
+///
+/// 只用于「归不进 direct / remote / local 角色」的服务器；字段保持原样，
+/// 保证反向导出时内容不变。
+CustomDnsServer _customDnsServerFromMap(
+  Map<String, dynamic> server,
+  int index,
+) {
+  final tls = server['tls'] is Map
+      ? Map<String, dynamic>.from(server['tls'] as Map)
+      : const <String, dynamic>{};
+  return CustomDnsServer(
+    id: 'import-dns-server-$index',
+    tag: (server['tag'] as String?)?.trim() ?? '',
+    type: CustomDnsServerType.fromId(server['type'] as String?),
+    server: (server['server'] as String?)?.trim() ?? '',
+    serverPort: (server['server_port'] as num?)?.toInt(),
+    path: (server['path'] as String?) ?? '',
+    tlsServerName: (tls['server_name'] as String?) ?? '',
+    detour: (server['detour'] as String?) ?? '',
+    domainResolver: (server['domain_resolver'] as String?) ?? '',
+    inet4Range: (server['inet4_range'] as String?) ??
+        CustomDnsServer.defaultInet4Range,
+    inet6Range: (server['inet6_range'] as String?) ??
+        CustomDnsServer.defaultInet6Range,
+  );
+}
+
+/// 把 `route.rule_set` 还原成界面模型；没有 tag 的条目无法被规则引用，跳过。
+List<RouteRuleSetEntry> _importRouteRuleSets(
+  List<Map<String, dynamic>> raw,
+) {
+  final out = <RouteRuleSetEntry>[];
+  for (final entry in raw) {
+    final tag = (entry['tag'] as String?)?.trim() ?? '';
+    if (tag.isEmpty) continue;
+    out.add(
+      RouteRuleSetEntry(
+        id: 'import-rule-set-${out.length + 1}',
+        tag: tag,
+        type: RouteRuleSetType.fromId(entry['type'] as String?),
+        format: RouteRuleSetFormat.fromId(entry['format'] as String?),
+        url: (entry['url'] as String?) ?? '',
+        path: (entry['path'] as String?) ?? '',
+        downloadDetour: (entry['download_detour'] as String?) ?? '',
+        updateInterval: (entry['update_interval'] as String?) ?? '',
+      ),
+    );
+  }
+  return out;
 }
 
 /// 从一份 sing-box 配置里读出 [tag] 对应的 DNS server 地址（界面写法）。
