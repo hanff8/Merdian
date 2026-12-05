@@ -11,7 +11,8 @@ import '../models/template_variable.dart';
 import '../parser/share_uri_parser.dart';
 
 class StorageService {
-  StorageService({String? overrideBaseDir}) : _overrideBaseDir = overrideBaseDir;
+  StorageService({String? overrideBaseDir})
+    : _overrideBaseDir = overrideBaseDir;
 
   static const MethodChannel _mobileChannel = MethodChannel(
     'dev.merdian.singbox/vpn',
@@ -23,7 +24,7 @@ class StorageService {
   Future<String> getBaseDir() async {
     if (_resolvedBaseDir != null) return _resolvedBaseDir!;
     if (_overrideBaseDir != null && _overrideBaseDir.isNotEmpty) {
-      await Directory('$_overrideBaseDir/runtime').create(recursive: true);
+      await _ensureRuntimeDir(_overrideBaseDir);
       _resolvedBaseDir = _overrideBaseDir;
       return _overrideBaseDir;
     }
@@ -55,7 +56,7 @@ class StorageService {
           : '$home/.local/share/dev.merdian.singbox';
     }
 
-    await Directory('$dirPath/runtime').create(recursive: true);
+    await _ensureRuntimeDir(dirPath);
     _resolvedBaseDir = dirPath;
     return dirPath;
   }
@@ -63,8 +64,53 @@ class StorageService {
   Future<String> getRuntimeWorkDir() async {
     final base = await getBaseDir();
     final work = '$base/runtime';
-    await Directory(work).create(recursive: true);
+    await _ensureRuntimeDir(base);
     return work;
+  }
+
+  /// 最近一次落盘失败的原因；为 null 表示上次写入成功。
+  ///
+  /// 数据目录可能被系统策略、杀软或受管环境（EDR）拒绝写入。这里只记录、
+  /// 不向上抛异常：一次持久化失败不该让整个界面停在启动白屏
+  /// （见 main.dart 的启动兜底与顶部告警条）。
+  String? lastWriteError;
+
+  Future<void> _ensureRuntimeDir(String base) async {
+    try {
+      await Directory('$base/runtime').create(recursive: true);
+    } on FileSystemException catch (error) {
+      _recordWriteError(error);
+    }
+  }
+
+  Future<void> _writeJsonAtomically(
+    File tmp,
+    File target,
+    String encoded,
+  ) async {
+    try {
+      await tmp.writeAsString(encoded);
+      await tmp.rename(target.path);
+      lastWriteError = null;
+    } on FileSystemException catch (error) {
+      _recordWriteError(error);
+    }
+  }
+
+  Future<void> _writeText(File target, String contents) async {
+    try {
+      await target.writeAsString(contents);
+      lastWriteError = null;
+    } on FileSystemException catch (error) {
+      _recordWriteError(error);
+    }
+  }
+
+  void _recordWriteError(FileSystemException error) {
+    lastWriteError = error.message;
+    stderr.writeln(
+      'StorageService: 写入失败 ${error.path ?? ''}: ${error.message}',
+    );
   }
 
   Future<AppSettings> loadSettings() async {
@@ -86,10 +132,11 @@ class StorageService {
     final base = await getBaseDir();
     final file = File('$base/settings.json');
     final tmp = File('$base/settings.json.tmp');
-    await tmp.writeAsString(
+    await _writeJsonAtomically(
+      tmp,
+      file,
       const JsonEncoder.withIndent('  ').convert(settings.toJson()),
     );
-    await tmp.rename(file.path);
   }
 
   Future<String?> loadActiveProfileId() async {
@@ -103,7 +150,7 @@ class StorageService {
   Future<void> saveActiveProfileId(String id) async {
     final base = await getBaseDir();
     final file = File('$base/active_profile.txt');
-    await file.writeAsString(id);
+    await _writeText(file, id);
   }
 
   Future<List<ProfileEntry>> loadProfiles() async {
@@ -135,8 +182,7 @@ class StorageService {
     final encoded = const JsonEncoder.withIndent(
       '  ',
     ).convert(profiles.map((p) => p.toJson()).toList());
-    await tmp.writeAsString(encoded);
-    await tmp.rename(indexFile.path);
+    await _writeJsonAtomically(tmp, indexFile, encoded);
   }
 
   Future<List<ProfileEntry>> _seedStarterProfiles() async {
@@ -151,15 +197,16 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     final parsed = ShareUriParser.parsePayload(starterPayload);
     final expireSec =
         DateTime.now().add(const Duration(days: 28)).millisecondsSinceEpoch ~/
-            1000;
+        1000;
     final starterEntry = ProfileEntry(
       id: 'starter-global-mesh',
       name: '示例多协议节点组',
       kind: ProfileKind.builtIn,
       updatedAt: DateTime.now(),
       nodes: parsed.nodes,
-      selectedOutboundTag:
-          parsed.nodes.isNotEmpty ? parsed.nodes.first.tag : 'direct',
+      selectedOutboundTag: parsed.nodes.isNotEmpty
+          ? parsed.nodes.first.tag
+          : 'direct',
       quota: SubscriptionQuota(
         uploadBytes: 4 * 1024 * 1024 * 1024,
         downloadBytes: 38 * 1024 * 1024 * 1024,
@@ -187,7 +234,10 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
       final list = jsonDecode(raw) as List<dynamic>;
       final templates = list
           .whereType<Map>()
-          .map((item) => SubscribeTemplate.fromJson(Map<String, dynamic>.from(item)))
+          .map(
+            (item) =>
+                SubscribeTemplate.fromJson(Map<String, dynamic>.from(item)),
+          )
           .toList();
       if (templates.isEmpty) {
         final builtIns = SubscribeTemplateCatalog.builtIns;
@@ -258,7 +308,10 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
       final list = jsonDecode(raw) as List<dynamic>;
       return list
           .whereType<Map>()
-          .map((item) => TemplateVariable.fromJson(Map<String, dynamic>.from(item)))
+          .map(
+            (item) =>
+                TemplateVariable.fromJson(Map<String, dynamic>.from(item)),
+          )
           .where((variable) => variable.key.isNotEmpty)
           .toList();
     } catch (_) {
@@ -274,8 +327,7 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     final encoded = const JsonEncoder.withIndent(
       '  ',
     ).convert(variables.map((variable) => variable.toJson()).toList());
-    await tmp.writeAsString(encoded);
-    await tmp.rename(file.path);
+    await _writeJsonAtomically(tmp, file, encoded);
   }
 
   /// 原子写入模板列表，保留内置/自定义标记。
@@ -283,11 +335,10 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     final base = await getBaseDir();
     final file = File('$base/templates.json');
     final tmp = File('$base/templates.json.tmp');
-    final encoded = const JsonEncoder.withIndent('  ').convert(
-      templates.map((template) => template.toJson()).toList(),
-    );
-    await tmp.writeAsString(encoded);
-    await tmp.rename(file.path);
+    final encoded = const JsonEncoder.withIndent(
+      '  ',
+    ).convert(templates.map((template) => template.toJson()).toList());
+    await _writeJsonAtomically(tmp, file, encoded);
   }
 
   /// 读取 OpenWrt 部署设置；文件不存在或解析失败时返回默认网关地址。
@@ -295,18 +346,18 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     final base = await getBaseDir();
     final file = File('$base/deploy_settings.json');
     if (!file.existsSync()) {
-      return OpenWrtDeploySettings.fromJson(
-        const <String, dynamic>{'host': '192.168.31.1'},
-      );
+      return OpenWrtDeploySettings.fromJson(const <String, dynamic>{
+        'host': '192.168.31.1',
+      });
     }
     try {
       final raw = await file.readAsString();
       final map = jsonDecode(raw) as Map<String, dynamic>;
       return OpenWrtDeploySettings.fromJson(map);
     } catch (_) {
-      return OpenWrtDeploySettings.fromJson(
-        const <String, dynamic>{'host': '192.168.31.1'},
-      );
+      return OpenWrtDeploySettings.fromJson(const <String, dynamic>{
+        'host': '192.168.31.1',
+      });
     }
   }
 
@@ -315,9 +366,10 @@ vless://3f4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b7c@fra-decix-01.merdian.example:443?en
     final base = await getBaseDir();
     final file = File('$base/deploy_settings.json');
     final tmp = File('$base/deploy_settings.json.tmp');
-    await tmp.writeAsString(
+    await _writeJsonAtomically(
+      tmp,
+      file,
       const JsonEncoder.withIndent('  ').convert(settings.toJson()),
     );
-    await tmp.rename(file.path);
   }
 }

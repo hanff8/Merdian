@@ -28,7 +28,17 @@ Future<void> main() async {
     });
   }
   final controller = AppController();
-  await controller.initialize();
+  try {
+    await controller.initialize();
+  } catch (error, stack) {
+    // 启动期异常（典型是数据目录不可写）不能让窗口停在白屏：
+    // 记录后继续进入 UI，由顶部告警条呈现原因。
+    controller.reportStartupError(error, stack);
+  }
+  final storageError = controller.storage.lastWriteError;
+  if (storageError != null) {
+    controller.reportStorageWarning(storageError);
+  }
   runApp(MerdianApp(controller: controller));
 }
 
@@ -78,9 +88,70 @@ class _MerdianAppState extends State<MerdianApp> {
           theme: MerdianTheme.build(dark: false),
           darkTheme: MerdianTheme.build(dark: true),
           themeMode: dark ? ThemeMode.dark : ThemeMode.light,
-          home: MerdianShell(controller: widget.controller),
+          home: _StartupNoticeGate(
+            controller: widget.controller,
+            child: MerdianShell(controller: widget.controller),
+          ),
         );
       },
+    );
+  }
+}
+
+/// 启动期异常的可视提示：仍进入主界面，但顶部常驻一条可关闭的告警条，
+/// 避免数据目录不可写时用户只看到白屏、无从判断原因。
+class _StartupNoticeGate extends StatelessWidget {
+  const _StartupNoticeGate({required this.controller, required this.child});
+
+  final AppController controller;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final message = controller.startupWarning;
+    if (message == null) return child;
+    final mc = context.mc;
+    return Column(
+      children: [
+        Material(
+          color: mc.warningSoft,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    Icons.warning_amber_rounded,
+                    size: 18,
+                    color: mc.warning,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      message,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.4,
+                        color: mc.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '关闭提示',
+                    iconSize: 16,
+                    color: mc.inkSecondary,
+                    onPressed: controller.dismissStartupWarning,
+                    icon: const Icon(Icons.close),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Expanded(child: child),
+      ],
     );
   }
 }

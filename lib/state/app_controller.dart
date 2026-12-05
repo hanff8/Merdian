@@ -35,10 +35,10 @@ class AppController extends ChangeNotifier {
     SystemProxyManager? systemProxy,
     SubscriptionFetcher? subscriptionFetcher,
     OutboundIpDetector? outboundIpDetector,
-  })  : _storage = storage ?? StorageService(),
-        _systemProxy = systemProxy ?? SystemProxyManager(),
-        _fetcher = subscriptionFetcher ?? SubscriptionFetcher(),
-        _outboundIpDetector = outboundIpDetector {
+  }) : _storage = storage ?? StorageService(),
+       _systemProxy = systemProxy ?? SystemProxyManager(),
+       _fetcher = subscriptionFetcher ?? SubscriptionFetcher(),
+       _outboundIpDetector = outboundIpDetector {
     _seedZeroTraffic();
   }
 
@@ -76,8 +76,9 @@ class AppController extends ChangeNotifier {
     if (!Platform.isMacOS) return;
     final baseDir = await _storage.getBaseDir();
     final prompted = await _macosTunHelper.ensureInstalled(baseDir);
-    _macosTunHelper.installedHelper =
-        _macosTunHelper.installedHelperPath(baseDir);
+    _macosTunHelper.installedHelper = _macosTunHelper.installedHelperPath(
+      baseDir,
+    );
     if (prompted) {
       _pushAppLog('info', '已安装 setuid TUN 助手（需要管理员授权，仅首次或升级时）');
     }
@@ -204,6 +205,33 @@ class AppController extends ChangeNotifier {
   String? _infoBanner;
   String? get infoBanner => _infoBanner;
 
+  String? _startupWarning;
+  String? get startupWarning => _startupWarning;
+
+  /// 记录启动期异常并通知界面。main 用它兜住 initialize，避免窗口停在白屏。
+  void reportStartupError(Object error, [StackTrace? stack]) {
+    final raw = error.toString().replaceFirst('Exception: ', '');
+    _startupWarning = '启动时发生异常，部分功能可能不可用：$raw';
+    _pushAppLog('error', '启动异常: $raw');
+    if (stack != null) debugPrint('$stack');
+    notifyListeners();
+  }
+
+  /// 数据目录写入失败（常见于杀软或受管环境拦截未签名程序）。
+  void reportStorageWarning(String detail) {
+    _startupWarning =
+        '无法写入应用数据目录，设置与订阅的改动不会被保存：$detail\n'
+        '请检查杀毒软件或系统策略是否拦截了 Merdian 对数据目录的写入。';
+    _pushAppLog('error', '数据目录写入失败: $detail');
+    notifyListeners();
+  }
+
+  void dismissStartupWarning() {
+    if (_startupWarning == null) return;
+    _startupWarning = null;
+    notifyListeners();
+  }
+
   List<ProxyGroup> _runtimeGroups = const [];
 
   /// 未连接内核时，从当前生效配置推导出的策略组缓存。
@@ -305,8 +333,7 @@ class AppController extends ChangeNotifier {
   }
 
   /// 当前活跃连接数；未连接时归零。
-  int get activeConnectionsCount =>
-      isConnected ? _connections.length : 0;
+  int get activeConnectionsCount => isConnected ? _connections.length : 0;
 
   List<ActiveConnection> _connections = const [];
   List<ActiveConnection> get connections => List.unmodifiable(_connections);
@@ -379,7 +406,8 @@ class AppController extends ChangeNotifier {
       return;
     }
     if (rss <= 0) return;
-    final embeddedCore = !AppSettings.isMobileHost &&
+    final embeddedCore =
+        !AppSettings.isMobileHost &&
         !_tunHelperActive &&
         _activeEngine is FfiSingBoxEngine;
     final coreBytes = coreMemoryBytes;
@@ -428,9 +456,9 @@ class AppController extends ChangeNotifier {
     // sing-box 入站日志：`inbound/mixed[mixed-in]: inbound connection from ...`
     // 与 `... connection to ...`。有上下文 id 时按 id 去重；没有 id 时只数
     // `connection from`（一次连接会同时产生 from / to 两行，全数会翻倍）。
-    final isInboundRequest = lower.contains('inbound/') &&
-        (lower.contains('connection from') ||
-            lower.contains('connection to'));
+    final isInboundRequest =
+        lower.contains('inbound/') &&
+        (lower.contains('connection from') || lower.contains('connection to'));
     if (isInboundRequest) {
       if (contextId != null && contextId.isNotEmpty) {
         _noteRequest(contextId);
@@ -478,15 +506,13 @@ class AppController extends ChangeNotifier {
 
     final tag = currentPrimaryOutboundTag;
     final detector =
-        _outboundIpDetector ?? OutboundIpDetector(mixedPort: _settings.mixedPort);
+        _outboundIpDetector ??
+        OutboundIpDetector(mixedPort: _settings.mixedPort);
     try {
       final info = await detector.detect(outboundTag: tag);
       _outboundIpInfo = info;
       _outboundIpError = null;
-      _pushAppLog(
-        'info',
-        '出站 IP 检测完成：${info.ip}（${info.locationLabel}）',
-      );
+      _pushAppLog('info', '出站 IP 检测完成：${info.ip}（${info.locationLabel}）');
     } catch (e) {
       _outboundIpError = '$e'.replaceFirst('Exception: ', '');
       _pushAppLog('warn', '出站 IP 检测失败: $_outboundIpError');
@@ -620,7 +646,7 @@ class AppController extends ChangeNotifier {
     _pushAppLog(
       'info',
       'Merdian 控制台已就绪 · 驱动: ${engine.driverLabel}'
-      '${version.isNotEmpty ? " (sing-box $version)" : ""}',
+          '${version.isNotEmpty ? " (sing-box $version)" : ""}',
     );
 
     _syncSubstoreSettings();
@@ -742,8 +768,7 @@ class AppController extends ChangeNotifier {
   Future<String> resolveManagedCoreDir() async {
     if (_managedCoreDir.isNotEmpty) return _managedCoreDir;
     final base = await _storage.getBaseDir();
-    _managedCoreDir =
-        '$base/${CoreDownloadService.managedSubdir}';
+    _managedCoreDir = '$base/${CoreDownloadService.managedSubdir}';
     await Directory(_managedCoreDir).create(recursive: true);
     _processEngine.managedDir = _managedCoreDir;
     return _managedCoreDir;
@@ -781,7 +806,8 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  Future<SingBoxEngine> _currentEngine() async => _activeEngine ?? _resolveEngine();
+  Future<SingBoxEngine> _currentEngine() async =>
+      _activeEngine ?? _resolveEngine();
 
   // ---------------------------------------------------------------------------
   // Synthesized Config & Effective Proxy Groups / Nodes
@@ -835,8 +861,9 @@ class AppController extends ChangeNotifier {
   ) {
     if (groups.isEmpty || profile.nodes.isEmpty) return groups;
     final nodeTags = profile.nodes.map((n) => n.tag).toSet();
-    final hasNodeMember =
-        groups.any((group) => group.all.any(nodeTags.contains));
+    final hasNodeMember = groups.any(
+      (group) => group.all.any(nodeTags.contains),
+    );
     return hasNodeMember ? groups : const [];
   }
 
@@ -885,8 +912,9 @@ class AppController extends ChangeNotifier {
       // 正在走“全局代理”。这里把它过滤掉，只保留用户自己的策略组
       // （proxy selector / auto urltest 等）；若过滤后为空则原样返回，
       // 避免某些自定义配置只有 GLOBAL 可点。
-      final userGroups =
-          _runtimeGroups.where((g) => g.name != 'GLOBAL').toList();
+      final userGroups = _runtimeGroups
+          .where((g) => g.name != 'GLOBAL')
+          .toList();
       return userGroups.isEmpty ? _runtimeGroups : userGroups;
     }
     final profile = activeProfile;
@@ -906,9 +934,9 @@ class AppController extends ChangeNotifier {
     ];
     final currentSelected =
         (profile.selectedOutboundTag.isNotEmpty &&
-                selectorMembers.contains(profile.selectedOutboundTag))
-            ? profile.selectedOutboundTag
-            : (tags.isNotEmpty ? tags.first : 'direct');
+            selectorMembers.contains(profile.selectedOutboundTag))
+        ? profile.selectedOutboundTag
+        : (tags.isNotEmpty ? tags.first : 'direct');
 
     return <ProxyGroup>[
       ProxyGroup(
@@ -918,12 +946,7 @@ class AppController extends ChangeNotifier {
         all: selectorMembers,
       ),
       if (tags.isNotEmpty)
-        ProxyGroup(
-          name: 'auto',
-          type: 'URLTest',
-          now: tags.first,
-          all: tags,
-        ),
+        ProxyGroup(name: 'auto', type: 'URLTest', now: tags.first, all: tags),
     ];
   }
 
@@ -1029,10 +1052,7 @@ class AppController extends ChangeNotifier {
           _systemProxy.isSupportedOnCurrentPlatform) {
         try {
           await _systemProxy.enable(port: _settings.mixedPort);
-          _pushAppLog(
-            'info',
-            '已启用系统代理 -> 127.0.0.1:${_settings.mixedPort}',
-          );
+          _pushAppLog('info', '已启用系统代理 -> 127.0.0.1:${_settings.mixedPort}');
         } catch (proxyErr) {
           _pushAppLog('warn', '系统代理设置未生效: $proxyErr');
         }
@@ -1205,7 +1225,9 @@ class AppController extends ChangeNotifier {
 
   void _startTelemetryPolling(SingBoxEngine? engine) {
     _telemetryTimer?.cancel();
-    _telemetryTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) async {
+    _telemetryTimer = Timer.periodic(const Duration(milliseconds: 1200), (
+      _,
+    ) async {
       if (!isConnected) return;
       if (engine != null && !_tunHelperActive) {
         await _pullEngineLogs(engine);
@@ -1254,7 +1276,9 @@ class AppController extends ChangeNotifier {
         }
       }
       next[conn.id] = (up: conn.uploadBytes, down: conn.downloadBytes, at: now);
-      enriched.add(conn.copyWith(uploadSpeed: upSpeed, downloadSpeed: downSpeed));
+      enriched.add(
+        conn.copyWith(uploadSpeed: upSpeed, downloadSpeed: downSpeed),
+      );
     }
     _connSpeedBaseline
       ..clear()
@@ -1469,7 +1493,10 @@ class AppController extends ChangeNotifier {
       return node;
     }).toList();
     if (changed) {
-      await _replaceProfile(profile.copyWith(nodes: updatedNodes), silent: true);
+      await _replaceProfile(
+        profile.copyWith(nodes: updatedNodes),
+        silent: true,
+      );
     }
   }
 
@@ -1491,8 +1518,11 @@ class AppController extends ChangeNotifier {
     _coreDownloader.repo = normalized.isEmpty
         ? CoreDownloadService.defaultRepo
         : normalized;
-    _pushAppLog('info', '核心来源已设为: '
-        '${normalized.isEmpty ? CoreDownloadService.defaultRepo : normalized}');
+    _pushAppLog(
+      'info',
+      '核心来源已设为: '
+          '${normalized.isEmpty ? CoreDownloadService.defaultRepo : normalized}',
+    );
     notifyListeners();
   }
 
@@ -1659,9 +1689,7 @@ class AppController extends ChangeNotifier {
         await _bindRealtimeStreams(api);
       }
       _startTelemetryPolling(enabled ? null : engine);
-      _infoBanner = enabled
-          ? 'TUN 虚拟网卡已挂载（管理员授权）'
-          : 'TUN 虚拟网卡已卸载';
+      _infoBanner = enabled ? 'TUN 虚拟网卡已挂载（管理员授权）' : 'TUN 虚拟网卡已卸载';
       _pushAppLog('info', _infoBanner!);
     } catch (e) {
       final message = '$e'.replaceFirst('Exception: ', '');
@@ -1811,9 +1839,7 @@ class AppController extends ChangeNotifier {
   }) async {
     final parsed = ShareUriParser.parsePayload(content);
     if (parsed.nodes.isEmpty && parsed.rawSingBoxJson == null) {
-      throw const FormatException(
-        '未能识别节点链接或有效的 sing-box JSON 配置，请检查输入格式',
-      );
+      throw const FormatException('未能识别节点链接或有效的 sing-box JSON 配置，请检查输入格式');
     }
 
     final id = 'local-${DateTime.now().millisecondsSinceEpoch}';
@@ -1824,8 +1850,9 @@ class AppController extends ChangeNotifier {
       updatedAt: DateTime.now(),
       nodes: parsed.nodes,
       rawSingBoxJson: parsed.rawSingBoxJson,
-      selectedOutboundTag:
-          parsed.nodes.isNotEmpty ? parsed.nodes.first.tag : 'direct',
+      selectedOutboundTag: parsed.nodes.isNotEmpty
+          ? parsed.nodes.first.tag
+          : 'direct',
     );
 
     _profiles = [..._profiles, entry];
@@ -1859,8 +1886,8 @@ class AppController extends ChangeNotifier {
       selectedOutboundTag: keepSelected
           ? target.selectedOutboundTag
           : (result.payload.nodes.isNotEmpty
-              ? result.payload.nodes.first.tag
-              : 'direct'),
+                ? result.payload.nodes.first.tag
+                : 'direct'),
       quota: result.quota ?? target.quota,
     );
     await _replaceProfile(updated);
