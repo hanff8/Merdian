@@ -7,6 +7,7 @@ import 'package:merdian/core/config/subscribe_template.dart';
 import 'package:merdian/core/models/app_settings.dart';
 import 'package:merdian/core/models/profile_entry.dart';
 import 'package:merdian/core/models/proxy_node.dart';
+import 'package:merdian/core/models/template_variable.dart';
 import 'package:merdian/core/storage/storage_service.dart';
 import 'package:merdian/state/app_controller.dart';
 import 'package:merdian/ui/screens/template_deploy_screen.dart';
@@ -92,7 +93,20 @@ void main() {
         enginePreference: EngineDriverPreference.externalProcess,
       ),
     );
-    await storage.saveTemplates(SubscribeTemplateCatalog.builtIns);
+    await storage.saveTemplates([
+      ...SubscribeTemplateCatalog.builtIns,
+      const SubscribeTemplate(
+        id: 'custom-placeholders',
+        name: '自定义占位模板',
+        description: '测试自定义占位符是否原样保留',
+        configJson:
+            '{"outbounds":[{"type":"selector","tag":"proxy",'
+            '"outbounds":["{机场1}","{机场2|❤️ }","{custom_tag}"]},'
+            '{"type":"direct","tag":"direct"}],'
+            '"providers":{"auto_set_outbounds_dns":'
+            '{"proxy":"remote","direct":"local"}}}',
+      ),
+    ]);
     await storage.saveProfiles([_profile()]);
     await storage.saveActiveProfileId('p');
 
@@ -129,21 +143,34 @@ void main() {
     );
     expect(find.text('内置模板'), findsOneWidget);
     expect(find.textContaining('字节数'), findsOneWidget);
-    // 模板 JSON 以 SelectableText 渲染，应包含 TUN 入站字段。
-    final previewTexts = tester.widgetList<SelectableText>(
-      find.byType(SelectableText),
+    // 预览展示模板本体：TUN 入站字段与 {all} / {机场1} 占位符都要保留，
+    // 不能被展开后的运行配置替换。
+    expect(
+      find.textContaining('"tun-in"', findRichText: true),
+      findsWidgets,
+      reason: '预览应展示模板本体的完整 JSON',
     );
     expect(
-      previewTexts.any((widget) => widget.data?.contains('"tun-in"') ?? false),
-      isTrue,
-      reason: '预览应展示模板本体的完整 JSON',
+      find.textContaining('{all}', findRichText: true),
+      findsWidgets,
+      reason: '模板占位符 {all} 必须保留',
+    );
+    expect(
+      find.textContaining('{机场1}', findRichText: true),
+      findsWidgets,
+      reason: '模板占位符 {机场1} 必须保留',
+    );
+    expect(
+      find.textContaining('"filter"', findRichText: true),
+      findsWidgets,
+      reason: '模板扩展字段 filter 必须保留',
     );
 
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
   });
 
-  testWidgets('分组模板预览展示动态生成说明与当前配置参考', (tester) async {
+  testWidgets('分组模板预览展示带 {all} 占位符的模板骨架', (tester) async {
     await _pumpPage(tester, controller);
 
     await tester.tap(find.textContaining('内置 · TUN 完整模板'));
@@ -155,20 +182,90 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
-      find.textContaining('按当前配置中的节点动态生成地区组与应用组'),
+      find.textContaining('分组增强模板按当前订阅动态生成地区组与应用组'),
       findsOneWidget,
     );
-    expect(find.text('当前已生成配置（参考）'), findsOneWidget);
+    expect(
+      find.textContaining('region-hk', findRichText: true),
+      findsWidgets,
+      reason: '骨架应包含地区组',
+    );
+    expect(
+      find.textContaining('{all}', findRichText: true),
+      findsWidgets,
+      reason: '地区组与 auto 必须保留 {all} 占位符',
+    );
+    // 弹窗内不应出现当前订阅的真实节点实例。
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.textContaining('香港 IEPL 01', findRichText: true),
+      ),
+      findsNothing,
+      reason: '预览模板不能展示展开后的运行配置',
+    );
 
     await tester.tap(find.text('关闭'));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('自定义模板预览原样保留占位符与扩展字段', (tester) async {
+    controller.templateConfig.reset();
+    await _pumpPage(tester, controller);
+
+    await tester.tap(find.textContaining('内置 · TUN 完整模板'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('自定义 · 自定义占位模板').last);
+    await _settle(tester);
+
+    await tester.tap(find.text('预览模板'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('{机场1}', findRichText: true),
+      findsWidgets,
+    );
+    expect(
+      find.textContaining('{机场2|❤️ }', findRichText: true),
+      findsWidgets,
+      reason: '带前缀的占位符要原样展示',
+    );
+    expect(
+      find.textContaining('{custom_tag}', findRichText: true),
+      findsWidgets,
+      reason: '自定义占位符要原样展示',
+    );
+    expect(
+      find.textContaining('"providers"', findRichText: true),
+      findsWidgets,
+      reason: '模板扩展字段 providers 要保留',
+    );
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('占位符变量面板自动列出模板占位符', (tester) async {
+    // 草稿在多个用例间共享；先复位，保证从内置 TUN 模板开始。
+    controller.templateConfig.reset();
+    await _pumpPage(tester, controller);
+
+    expect(find.text('占位符变量'), findsOneWidget);
+    // 占位符徽章与变量行各渲染一次，数量不固定。
+    expect(find.text('{机场1}'), findsWidgets);
+    expect(find.text('{机场2}'), findsWidgets);
+    expect(find.text('新增变量'), findsOneWidget);
   });
 
   testWidgets('导入为当前配置写入订阅与配置并设为当前', (tester) async {
     await _pumpPage(tester, controller);
 
     final before = controller.profiles.length;
-    await tester.tap(find.text('导入为当前配置'));
+    // 占位符变量面板把按钮推到了视口下方，先滚动到可见区域。
+    final importButton = find.text('导入为当前配置');
+    await tester.ensureVisible(importButton);
+    await tester.pumpAndSettle();
+    await tester.tap(importButton);
     await _settle(tester);
 
     expect(controller.profiles.length, before + 1);
@@ -179,6 +276,79 @@ void main() {
       find.textContaining('并设为当前配置'),
       findsOneWidget,
       reason: '导入成功应给出提示',
+    );
+  });
+
+  test('内置模板的旧落盘副本会被代码中的最新定义替换', () async {
+    final dir = Directory.systemTemp.createTempSync('merdian_builtin_merge');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final storage = StorageService(overrideBaseDir: dir.path);
+    await storage.saveTemplates(const [
+      SubscribeTemplate(
+        id: 'tun-full',
+        name: '旧内置模板',
+        description: '旧版本落盘的副本',
+        configJson: '{"outbounds":[]}',
+        isBuiltIn: true,
+      ),
+      SubscribeTemplate(
+        id: 'custom-x',
+        name: '自定义模板',
+        description: '',
+        configJson: '{}',
+      ),
+    ]);
+
+    final loaded = await storage.loadTemplates();
+    final tun = loaded.firstWhere((template) => template.id == 'tun-full');
+
+    expect(tun.name, isNot('旧内置模板'));
+    expect(tun.configJson, contains('{机场1}'));
+    expect(
+      loaded.map((template) => template.id),
+      containsAll(['tun-full', 'grouped', 'rule-lite']),
+      reason: '缺失的内置模板也要补齐',
+    );
+    expect(
+      loaded.any((template) => template.id == 'custom-x'),
+      isTrue,
+      reason: '用户自定义模板必须保留',
+    );
+  });
+
+  test('模板占位符变量以 .tmp 原子写入并可读回', () async {
+    final dir = Directory.systemTemp.createTempSync('merdian_template_variables');
+    addTearDown(() {
+      try {
+        dir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+    final storage = StorageService(overrideBaseDir: dir.path);
+    expect(await storage.loadTemplateVariables(), isEmpty);
+
+    await storage.saveTemplateVariables(const [
+      TemplateVariable(key: '机场1', profileId: TemplateVariable.allProfilesToken),
+      TemplateVariable(
+        key: 'custom_dns',
+        kind: TemplateVariableKind.text,
+        textValue: '9.9.9.9',
+      ),
+    ]);
+
+    final loaded = await storage.loadTemplateVariables();
+    expect(loaded.length, 2);
+    expect(loaded.first.key, '机场1');
+    expect(loaded.first.profileId, TemplateVariable.allProfilesToken);
+    expect(loaded.last.kind, TemplateVariableKind.text);
+    expect(loaded.last.textValue, '9.9.9.9');
+    expect(
+      File('${dir.path}/template_variables.json.tmp').existsSync(),
+      isFalse,
+      reason: '临时文件应在 rename 后消失',
     );
   });
 }

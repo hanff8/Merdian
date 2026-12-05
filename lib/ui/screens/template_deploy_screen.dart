@@ -4,16 +4,20 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../core/config/builtin_template.dart';
 import '../../core/config/subscribe_template.dart';
 import '../../core/config/template_fetcher.dart';
 import '../../core/config/subscribe_template_synthesizer.dart';
 import '../../core/deploy/openwrt_deployer.dart';
+import '../../core/models/app_settings.dart';
 import '../../core/models/deploy_settings.dart';
 import '../../core/models/profile_entry.dart';
 import '../../core/models/proxy_node.dart';
+import '../../core/models/template_variable.dart';
 import '../../core/storage/storage_service.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/json_code_viewer.dart';
 import '../widgets/merdian_components.dart';
 
 /// 订阅模板生成与 OpenWrt 部署界面。
@@ -53,12 +57,14 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
   int _nodeCount = 0;
   List<String> _groupTags = const [];
   List<String> _warnings = const [];
+  List<TemplateVariable> _variables = const [];
   int _timeoutSeconds = 30;
   int _selectedTab = 0;
 
   bool _loadingTemplates = true;
   bool _generating = false;
   bool _deploying = false;
+  bool _foldPreview = false;
   bool _copied = false;
   Timer? _copyResetTimer;
   _DeployOutcome? _outcome;
@@ -85,8 +91,10 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
     try {
       final templates = await _storage.loadTemplates();
       final settings = await _storage.loadDeploySettings();
+      final variables = await _storage.loadTemplateVariables();
       if (!mounted) return;
       _templates = templates;
+      _variables = variables;
       final draft = widget.controller.templateConfig;
       final draftTemplateId = draft.selectedTemplateId;
       final hasDraft = draft.hasConfig;
@@ -143,6 +151,228 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
     return groups;
   }
 
+  /// 当前模板检测到的占位符（不含 `{all}` 等内置别名）。
+  List<String> _detectedPlaceholders(SubscribeTemplate? template) {
+    if (template == null) return const [];
+    return SubscribeTemplateSynthesizer.extractPlaceholders(template.configJson);
+  }
+
+  /// 显式变量 + 自动检测出的占位符（默认绑定当前活动订阅）。
+  ///
+  /// 检测到的占位符即使没有保存过变量也会出现在列表里，保证
+  /// 「TUN 完整模板」这类含 `{机场1}` 的模板开箱即可解析。
+  List<TemplateVariable> _effectiveVariables({SubscribeTemplate? template}) {
+    final result = <TemplateVariable>[..._variables];
+    for (final key in _detectedPlaceholders(template ?? _selectedTemplate())) {
+      if (result.any((variable) => variable.key == key)) continue;
+      result.add(TemplateVariable(key: key));
+    }
+    return result;
+  }
+
+  List<ProxyNode> _nodesForVariable(
+    TemplateVariable variable,
+    ProfileEntry profile,
+  ) {
+    if (variable.profileId == TemplateVariable.allProfilesToken) {
+      final nodes = <ProxyNode>[];
+      final seen = <String>{};
+      for (final entry in widget.controller.profiles) {
+        for (final node in entry.nodes) {
+          if (seen.add(node.tag)) nodes.add(node);
+        }
+      }
+      return nodes;
+    }
+    if (variable.profileId == TemplateVariable.activeProfileToken ||
+        variable.profileId.isEmpty) {
+      return profile.nodes;
+    }
+    for (final entry in widget.controller.profiles) {
+      if (entry.id == variable.profileId) return entry.nodes;
+    }
+    return profile.nodes;
+  }
+
+  /// 只更新内存草稿，供文本输入过程中实时反映；真正落盘与重算在提交时。
+  void _updateVariableDraft(TemplateVariable variable) {
+    setState(() {
+      final next = <TemplateVariable>[..._variables];
+      final index = next.indexWhere((item) => item.key == variable.key);
+      if (index >= 0) {
+        next[index] = variable;
+      } else {
+        next.add(variable);
+      }
+      _variables = next;
+    });
+  }
+
+  Future<void> _commitVariables() async {
+    try {
+      await _storage.saveTemplateVariables(_variables);
+    } catch (e) {
+      _showError('保存占位符变量失败：$e');
+    }
+    // 变量会影响节点分组与文本替换，提交后立即刷新预览。
+    await _generateConfig(silent: true);
+  }
+
+  void _upsertVariable(TemplateVariable variable) {
+    _updateVariableDraft(variable);
+    _commitVariables();
+  }
+
+  void _deleteVariable(String key) {
+    setState(() {
+      _variables = _variables
+          .where((variable) => variable.key != key)
+          .toList();
+    });
+    _commitVariables();
+  }
+
+  Future<void> _addVariable() async {
+    final keyController = TextEditingController();
+    final textController = TextEditingController();
+    var kind = TemplateVariableKind.nodeGroup;
+    var profileId = TemplateVariable.activeProfileToken;
+    String? error;
+    final existingKeys = _variables.map((variable) => variable.key).toList();
+
+    final created = await showDialog<TemplateVariable>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) {
+          final mc = dialogContext.mc;
+          return AlertDialog(
+            backgroundColor: mc.surface,
+            title: const Text('新增占位符变量', style: TextStyle(fontSize: 16)),
+            content: SizedBox(
+              width: 430,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: keyController,
+                    autofocus: true,
+                    style: MerdianTheme.mono(size: 13),
+                    decoration: const InputDecoration(
+                      labelText: '变量名',
+                      hintText: '例如 custom_dns（不含花括号）',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _ConsoleButton(
+                        label: '订阅节点',
+                        icon: Icons.hub_outlined,
+                        filled: kind == TemplateVariableKind.nodeGroup,
+                        onPressed: () => setDialogState(
+                          () => kind = TemplateVariableKind.nodeGroup,
+                        ),
+                      ),
+                      _ConsoleButton(
+                        label: '文本值',
+                        icon: Icons.text_fields_outlined,
+                        filled: kind == TemplateVariableKind.text,
+                        onPressed: () => setDialogState(
+                          () => kind = TemplateVariableKind.text,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  if (kind == TemplateVariableKind.nodeGroup)
+                    DropdownButtonFormField<String>(
+                      initialValue: profileId,
+                      decoration: const InputDecoration(labelText: '关联订阅'),
+                      items: [
+                        const DropdownMenuItem<String>(
+                          value: TemplateVariable.activeProfileToken,
+                          child: Text('当前活动订阅'),
+                        ),
+                        const DropdownMenuItem<String>(
+                          value: TemplateVariable.allProfilesToken,
+                          child: Text('合并全部订阅'),
+                        ),
+                        for (final profile in widget.controller.profiles)
+                          DropdownMenuItem<String>(
+                            value: profile.id,
+                            child: Text(
+                              profile.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (value) => setDialogState(
+                        () => profileId = value ?? TemplateVariable.activeProfileToken,
+                      ),
+                    )
+                  else
+                    TextField(
+                      controller: textController,
+                      style: MerdianTheme.mono(size: 13),
+                      decoration: const InputDecoration(
+                        labelText: '替换文本',
+                        hintText: '例如 https://1.1.1.1/dns-query',
+                      ),
+                    ),
+                  if (error != null) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      error!,
+                      style: TextStyle(fontSize: 11.5, color: mc.danger),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              _ConsoleButton(
+                label: '取消',
+                icon: Icons.close_outlined,
+                onPressed: () => Navigator.of(dialogContext).pop(),
+              ),
+              _ConsoleButton(
+                label: '添加',
+                icon: Icons.check_outlined,
+                filled: true,
+                onPressed: () {
+                  final key = TemplateVariable.normalizeKey(keyController.text);
+                  final validation = TemplateVariable.validateKey(
+                    key,
+                    existing: existingKeys,
+                  );
+                  if (validation != null) {
+                    setDialogState(() => error = validation);
+                    return;
+                  }
+                  Navigator.of(dialogContext).pop(
+                    TemplateVariable(
+                      key: key,
+                      kind: kind,
+                      profileId: profileId,
+                      textValue: textController.text,
+                    ),
+                  );
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    keyController.dispose();
+    textController.dispose();
+    if (created != null) _upsertVariable(created);
+  }
+
   SubscribeTemplate? _selectedTemplate() {
     for (final template in _templates) {
       if (template.id == _selectedTemplateId) return template;
@@ -178,11 +408,24 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
     }
     setState(() => _generating = true);
     try {
+      final groups = _buildGroups(profile);
+      final textVariables = <String, String>{};
+      for (final variable in _effectiveVariables(template: template)) {
+        if (variable.kind == TemplateVariableKind.text) {
+          if (variable.textValue.isNotEmpty) {
+            textVariables[variable.key] = variable.textValue;
+          }
+        } else {
+          // 节点组变量按绑定目标注入 groups，供 {变量名} 展开。
+          groups[variable.key] = _nodesForVariable(variable, profile);
+        }
+      }
       final result = SubscribeTemplateSynthesizer().synthesize(
         template: template,
         profile: profile,
         settings: widget.controller.settings,
-        groups: _buildGroups(profile),
+        groups: groups,
+        customTextVariables: textVariables,
       );
       _jsonController.text = result.configJson;
       final draft = widget.controller.templateConfig;
@@ -443,7 +686,7 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
       context: context,
       builder: (_) => _TemplatePreviewDialog(
         template: template,
-        generatedConfig: _jsonController.text,
+        settings: widget.controller.settings,
       ),
     );
   }
@@ -629,6 +872,20 @@ class _TemplateDeployScreenState extends State<TemplateDeployScreen> {
                 groupTags: _groupTags,
                 warnings: _warnings,
                 jsonController: _jsonController,
+                detectedPlaceholders:
+                    _detectedPlaceholders(_selectedTemplate()),
+                variables: _effectiveVariables(),
+                explicitVariableKeys:
+                    _variables.map((variable) => variable.key).toSet(),
+                profiles: widget.controller.profiles,
+                foldPreview: _foldPreview,
+                onFoldPreviewChanged: (value) =>
+                    setState(() => _foldPreview = value),
+                onVariableDraftChanged: _updateVariableDraft,
+                onVariableCommitted: _commitVariables,
+                onVariableChanged: _upsertVariable,
+                onVariableDeleted: _deleteVariable,
+                onAddVariable: _addVariable,
                 onSelectTemplate: (value) {
                   setState(() => _selectedTemplateId = value);
                   // 切模板立即刷新预览，不必再点生成。
@@ -965,13 +1222,13 @@ class _IconActionButton extends StatefulWidget {
   const _IconActionButton({
     required this.icon,
     required this.tooltip,
-    required this.onPressed,
+    this.onPressed,
     this.active = false,
   });
 
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final bool active;
 
   @override
@@ -1007,9 +1264,11 @@ class _IconActionButtonState extends State<_IconActionButton> {
             child: Icon(
               widget.icon,
               size: 16,
-              color: widget.active
-                  ? mc.signalUp
-                  : (_hovered ? mc.inkPrimary : mc.inkSecondary),
+              color: widget.onPressed == null
+                  ? mc.inkMuted.withValues(alpha: 0.5)
+                  : widget.active
+                      ? mc.signalUp
+                      : (_hovered ? mc.inkPrimary : mc.inkSecondary),
             ),
           ),
         ),
@@ -1192,6 +1451,17 @@ class _TemplateTab extends StatelessWidget {
     required this.groupTags,
     required this.warnings,
     required this.jsonController,
+    required this.detectedPlaceholders,
+    required this.variables,
+    required this.explicitVariableKeys,
+    required this.profiles,
+    required this.foldPreview,
+    required this.onFoldPreviewChanged,
+    required this.onVariableDraftChanged,
+    required this.onVariableCommitted,
+    required this.onVariableChanged,
+    required this.onVariableDeleted,
+    required this.onAddVariable,
     required this.onSelectTemplate,
     required this.onGenerate,
     required this.onImport,
@@ -1213,6 +1483,17 @@ class _TemplateTab extends StatelessWidget {
   final List<String> groupTags;
   final List<String> warnings;
   final TextEditingController jsonController;
+  final List<String> detectedPlaceholders;
+  final List<TemplateVariable> variables;
+  final Set<String> explicitVariableKeys;
+  final List<ProfileEntry> profiles;
+  final bool foldPreview;
+  final ValueChanged<bool> onFoldPreviewChanged;
+  final ValueChanged<TemplateVariable> onVariableDraftChanged;
+  final Future<void> Function() onVariableCommitted;
+  final ValueChanged<TemplateVariable> onVariableChanged;
+  final ValueChanged<String> onVariableDeleted;
+  final VoidCallback onAddVariable;
   final ValueChanged<String> onSelectTemplate;
   final VoidCallback onGenerate;
   final VoidCallback onImport;
@@ -1332,6 +1613,18 @@ class _TemplateTab extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 12),
+        _PlaceholderVariablesPanel(
+          detectedPlaceholders: detectedPlaceholders,
+          variables: variables,
+          explicitKeys: explicitVariableKeys,
+          profiles: profiles,
+          onDraftChanged: onVariableDraftChanged,
+          onCommitted: onVariableCommitted,
+          onChanged: onVariableChanged,
+          onDeleted: onVariableDeleted,
+          onAdd: onAddVariable,
+        ),
+        const SizedBox(height: 12),
         _PanelCard(
           padding: EdgeInsets.zero,
           header: Container(
@@ -1364,6 +1657,22 @@ class _TemplateTab extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    _IconActionButton(
+                      icon: Icons.unfold_more_rounded,
+                      tooltip: '折叠预览',
+                      active: foldPreview,
+                      onPressed: hasJson
+                          ? () => onFoldPreviewChanged(true)
+                          : null,
+                    ),
+                    _IconActionButton(
+                      icon: Icons.edit_note_rounded,
+                      tooltip: '编辑 JSON',
+                      active: !foldPreview,
+                      onPressed: hasJson
+                          ? () => onFoldPreviewChanged(false)
+                          : null,
+                    ),
                     _IconActionButton(
                       icon: copied ? Icons.check_rounded : Icons.copy_all_outlined,
                       tooltip: copied ? '已复制' : '复制',
@@ -1427,7 +1736,13 @@ class _TemplateTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                   ],
-                  _CodeEditor(controller: jsonController, hasContent: hasJson),
+                  if (foldPreview && hasJson)
+                    JsonCodeViewer(json: jsonController.text, maxHeight: 360)
+                  else
+                    _CodeEditor(
+                      controller: jsonController,
+                      hasContent: hasJson,
+                    ),
                   const SizedBox(height: 12),
                   Row(
                     children: [
@@ -1453,6 +1768,332 @@ class _TemplateTab extends StatelessWidget {
           ],
         ),
       ],
+    );
+  }
+}
+
+/// 占位符变量面板：自动列出模板检测到的 `{变量名}`，并允许绑定订阅或文本。
+class _PlaceholderVariablesPanel extends StatelessWidget {
+  const _PlaceholderVariablesPanel({
+    required this.detectedPlaceholders,
+    required this.variables,
+    required this.explicitKeys,
+    required this.profiles,
+    required this.onDraftChanged,
+    required this.onCommitted,
+    required this.onChanged,
+    required this.onDeleted,
+    required this.onAdd,
+  });
+
+  final List<String> detectedPlaceholders;
+  final List<TemplateVariable> variables;
+  final Set<String> explicitKeys;
+  final List<ProfileEntry> profiles;
+  final ValueChanged<TemplateVariable> onDraftChanged;
+  final Future<void> Function() onCommitted;
+  final ValueChanged<TemplateVariable> onChanged;
+  final ValueChanged<String> onDeleted;
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return _PanelCard(
+      header: const _CardHeading(
+        title: '占位符变量',
+        description: '把模板里的 {变量名} 绑定到订阅节点组或固定文本；'
+            '自动检测到的占位符默认绑定当前活动订阅。',
+      ),
+      children: [
+        const SizedBox(height: 10),
+        if (detectedPlaceholders.isNotEmpty) ...[
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final key in detectedPlaceholders)
+                _PlaceholderChip(
+                  label: key,
+                  auto: !explicitKeys.contains(key),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (variables.isEmpty)
+          Text(
+            detectedPlaceholders.isEmpty
+                ? '当前模板没有检测到占位符，可手动新增 {变量名}。'
+                : '占位符将按当前活动订阅解析节点。',
+            style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+          )
+        else
+          for (var i = 0; i < variables.length; i++) ...[
+            _VariableRow(
+              key: ValueKey<String>('variable-${variables[i].key}'),
+              variable: variables[i],
+              explicit: explicitKeys.contains(variables[i].key),
+              profiles: profiles,
+              onDraftChanged: onDraftChanged,
+              onCommitted: onCommitted,
+              onChanged: onChanged,
+              onDeleted: () => onDeleted(variables[i].key),
+            ),
+            if (i != variables.length - 1)
+              Divider(height: 16, thickness: 1, color: mc.borderSubtle),
+          ],
+        const SizedBox(height: 10),
+        Align(
+          alignment: Alignment.centerRight,
+          child: _ConsoleButton(
+            label: '新增变量',
+            icon: Icons.add_rounded,
+            onPressed: onAdd,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PlaceholderChip extends StatelessWidget {
+  const _PlaceholderChip({required this.label, required this.auto});
+
+  final String label;
+  final bool auto;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Tooltip(
+      message: auto ? '自动检测：默认绑定当前活动订阅' : '自定义变量',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: mc.accentSoft,
+          borderRadius: BorderRadius.circular(7),
+          border: Border.all(color: mc.accent.withValues(alpha: 0.3)),
+        ),
+        child: Text(
+          '{$label}',
+          style: MerdianTheme.mono(
+            size: 11.5,
+            weight: FontWeight.w600,
+            color: mc.accent,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VariableRow extends StatelessWidget {
+  const _VariableRow({
+    super.key,
+    required this.variable,
+    required this.explicit,
+    required this.profiles,
+    required this.onDraftChanged,
+    required this.onCommitted,
+    required this.onChanged,
+    required this.onDeleted,
+  });
+
+  final TemplateVariable variable;
+  final bool explicit;
+  final List<ProfileEntry> profiles;
+  final ValueChanged<TemplateVariable> onDraftChanged;
+  final Future<void> Function() onCommitted;
+  final ValueChanged<TemplateVariable> onChanged;
+  final VoidCallback onDeleted;
+
+  String get _effectiveProfileId {
+    if (variable.profileId == TemplateVariable.activeProfileToken ||
+        variable.profileId == TemplateVariable.allProfilesToken ||
+        profiles.any((profile) => profile.id == variable.profileId)) {
+      return variable.profileId;
+    }
+    return TemplateVariable.activeProfileToken;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        _PlaceholderChip(label: variable.key, auto: !explicit),
+        SizedBox(
+          width: 118,
+          child: _MiniSelect<TemplateVariableKind>(
+            value: variable.kind,
+            items: [
+              for (final kind in TemplateVariableKind.values)
+                DropdownMenuItem<TemplateVariableKind>(
+                  value: kind,
+                  child: Text(kind.label, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (kind) {
+              if (kind == null) return;
+              onChanged(
+                variable.copyWith(
+                  kind: kind,
+                  profileId: _effectiveProfileId,
+                ),
+              );
+            },
+          ),
+        ),
+        if (variable.kind == TemplateVariableKind.nodeGroup)
+          SizedBox(
+            width: 190,
+            child: _MiniSelect<String>(
+              value: _effectiveProfileId,
+              items: [
+                const DropdownMenuItem<String>(
+                  value: TemplateVariable.activeProfileToken,
+                  child: Text('当前活动订阅'),
+                ),
+                const DropdownMenuItem<String>(
+                  value: TemplateVariable.allProfilesToken,
+                  child: Text('合并全部订阅'),
+                ),
+                for (final profile in profiles)
+                  DropdownMenuItem<String>(
+                    value: profile.id,
+                    child: Text(profile.name, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (profileId) {
+                if (profileId == null) return;
+                onChanged(variable.copyWith(profileId: profileId));
+              },
+            ),
+          )
+        else
+          SizedBox(
+            width: 210,
+            child: _VariableTextInput(
+              variable: variable,
+              onChanged: onDraftChanged,
+              onCommitted: onCommitted,
+            ),
+          ),
+        if (explicit)
+          _IconActionButton(
+            icon: Icons.delete_outline,
+            tooltip: '删除变量',
+            onPressed: onDeleted,
+          ),
+      ],
+    );
+  }
+}
+
+/// 紧凑下拉框，复用主题 token；窄屏下由外层 Wrap 换行。
+class _MiniSelect<T> extends StatelessWidget {
+  const _MiniSelect({
+    required this.value,
+    required this.items,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<DropdownMenuItem<T>> items;
+  final ValueChanged<T?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return Container(
+      height: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: mc.surface,
+        borderRadius: BorderRadius.circular(7),
+        border: Border.all(color: mc.border),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          isExpanded: true,
+          isDense: true,
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 16,
+            color: mc.inkSecondary,
+          ),
+          dropdownColor: mc.surface,
+          style: TextStyle(fontSize: 12, color: mc.inkPrimary),
+          items: items,
+          onChanged: onChanged,
+        ),
+      ),
+    );
+  }
+}
+
+/// 文本变量的输入框；编辑过程中只更新草稿，失焦/提交时落盘并刷新预览。
+class _VariableTextInput extends StatefulWidget {
+  const _VariableTextInput({
+    required this.variable,
+    required this.onChanged,
+    required this.onCommitted,
+  });
+
+  final TemplateVariable variable;
+  final ValueChanged<TemplateVariable> onChanged;
+  final Future<void> Function() onCommitted;
+
+  @override
+  State<_VariableTextInput> createState() => _VariableTextInputState();
+}
+
+class _VariableTextInputState extends State<_VariableTextInput> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.variable.textValue,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return TextField(
+      controller: _controller,
+      style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: '替换文本',
+        hintStyle: TextStyle(fontSize: 11.5, color: mc.inkMuted),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 9,
+        ),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(7),
+          borderSide: BorderSide(color: mc.border),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(7),
+          borderSide: BorderSide(color: mc.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(7),
+          borderSide: BorderSide(color: mc.accent, width: 1.3),
+        ),
+      ),
+      onChanged: (value) =>
+          widget.onChanged(widget.variable.copyWith(textValue: value)),
+      onEditingComplete: widget.onCommitted,
+      onTapOutside: (_) => widget.onCommitted(),
     );
   }
 }
@@ -1906,36 +2547,34 @@ class _LogBlock extends StatelessWidget {
   }
 }
 
-/// 模板本体预览：名称、来源、描述、字节数与格式化后的完整模板 JSON。
+/// 模板本体预览：名称、来源、描述、字节数与**保留占位符的模板 JSON**。
 ///
-/// 分组增强模板的 configJson 只是 `__builtin_grouped__` 标记，无法静态展示，
-/// 此时改为说明动态生成规则，并附当前已生成配置作为参考。
+/// 无论内置模板还是自定义模板，这里展示的都是模板本体：
+/// - 普通 / 自定义模板直接格式化 `configJson`，保留 `{all}`、`{机场1}`、
+///   `{机场2|❤️ }`、`filter`、`providers` 与自定义 `{变量}`；
+/// - 分组增强模板的 configJson 只是 `__builtin_grouped__` 标记，改用
+///   [BuiltinTemplate.buildTemplatePreviewJson] 的骨架（地区组用 `{all}`
+///   与 filter，不含当前订阅里的真实节点）。
+///
+/// 预览绝不展示展开后的运行配置，字节数与「复制模板 JSON」也以模板本体为准。
 class _TemplatePreviewDialog extends StatelessWidget {
   const _TemplatePreviewDialog({
     required this.template,
-    required this.generatedConfig,
+    required this.settings,
   });
 
   final SubscribeTemplate template;
-  final String generatedConfig;
+  final AppSettings settings;
 
   static const String _groupedMarker = '__builtin_grouped__';
 
   bool get _isDynamic => template.configJson.contains(_groupedMarker);
 
   String get _formattedTemplate {
-    final raw = template.configJson.trim();
+    final raw = _isDynamic
+        ? BuiltinTemplate.buildTemplatePreviewJson(settings: settings)
+        : template.configJson.trim();
     if (raw.isEmpty) return '（模板内容为空）';
-    try {
-      return const JsonEncoder.withIndent('  ').convert(jsonDecode(raw));
-    } catch (_) {
-      return raw;
-    }
-  }
-
-  String get _formattedGenerated {
-    final raw = generatedConfig.trim();
-    if (raw.isEmpty) return '';
     try {
       return const JsonEncoder.withIndent('  ').convert(jsonDecode(raw));
     } catch (_) {
@@ -1956,8 +2595,8 @@ class _TemplatePreviewDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final mc = context.mc;
     final metaStyle = TextStyle(fontSize: 11.5, color: mc.inkSecondary);
-    final byteLength = utf8.encode(template.configJson).length;
-    final copyText = _isDynamic ? _formattedGenerated : _formattedTemplate;
+    final copyText = _formattedTemplate;
+    final byteLength = utf8.encode(copyText).length;
 
     return AlertDialog(
       backgroundColor: mc.surface,
@@ -2008,37 +2647,25 @@ class _TemplatePreviewDialog extends StatelessWidget {
                   border: Border.all(color: mc.border),
                 ),
                 child: Text(
-                  '分组增强模板按当前配置中的节点动态生成地区组与应用组，'
-                  '模板本体不含静态 JSON。下方为当前已生成的配置，仅供对照。',
+                  '分组增强模板按当前订阅动态生成地区组与应用组。'
+                  '下方为模板骨架：地区组用 {all} 占位并按 filter 关键字过滤，'
+                  '生成时才会展开为真实节点。',
                   style: TextStyle(fontSize: 11.5, color: mc.inkPrimary),
                 ),
               ),
               const SizedBox(height: 12),
-              if (_formattedGenerated.isEmpty)
-                Text(
-                  '当前尚未生成配置，请先在「模板生成」页生成。',
-                  style: TextStyle(fontSize: 11.5, color: mc.inkMuted),
-                )
-              else ...[
-                Text(
-                  '当前已生成配置（参考）',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: mc.inkSecondary,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                _JsonPreviewBox(text: _formattedGenerated, maxHeight: 320),
-              ],
-            ] else
-              _JsonPreviewBox(text: _formattedTemplate),
+            ],
+            JsonCodeViewer(
+              json: _formattedTemplate,
+              maxHeight: 340,
+              showCopy: true,
+            ),
           ],
         ),
       ),
       actions: [
         _ConsoleButton(
-          label: _isDynamic ? '复制当前配置' : '复制模板 JSON',
+          label: '复制模板 JSON',
           icon: Icons.copy_all_outlined,
           onPressed: copyText.isEmpty ? null : () => _copy(context, copyText),
         ),
@@ -2049,34 +2676,6 @@ class _TemplatePreviewDialog extends StatelessWidget {
           onPressed: () => Navigator.of(context).pop(),
         ),
       ],
-    );
-  }
-}
-
-class _JsonPreviewBox extends StatelessWidget {
-  const _JsonPreviewBox({required this.text, this.maxHeight = 380});
-
-  final String text;
-  final double maxHeight;
-
-  @override
-  Widget build(BuildContext context) {
-    final mc = context.mc;
-    return Container(
-      width: double.infinity,
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: mc.surfaceRecessed,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: mc.border),
-      ),
-      child: SingleChildScrollView(
-        child: SelectableText(
-          text,
-          style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
-        ),
-      ),
     );
   }
 }
@@ -2133,20 +2732,10 @@ class _PreviewDialog extends StatelessWidget {
               style: metaStyle,
             ),
             const SizedBox(height: 12),
-            Container(
-              constraints: const BoxConstraints(maxHeight: 380),
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: mc.surfaceRecessed,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: mc.border),
-              ),
-              child: SingleChildScrollView(
-                child: SelectableText(
-                  configText,
-                  style: MerdianTheme.mono(size: 12, color: mc.inkPrimary),
-                ),
-              ),
+            JsonCodeViewer(
+              json: configText,
+              maxHeight: 380,
+              showCopy: true,
             ),
           ],
         ),

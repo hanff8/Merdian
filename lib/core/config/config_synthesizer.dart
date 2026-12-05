@@ -50,6 +50,7 @@ class ConfigSynthesizer {
     required ProfileEntry profile,
     required AppSettings settings,
     Map<String, List<ProxyNode>> groups = const {},
+    Map<String, String> customTextVariables = const {},
   }) {
     // 模板合成器内部已应用设置覆盖（见 SubscribeTemplateSynthesizer），
     // 这里只作为运行配置的统一入口转发，保证模板页与核心加载的是同一份。
@@ -58,6 +59,7 @@ class ConfigSynthesizer {
       profile: profile,
       settings: settings,
       groups: groups,
+      customTextVariables: customTextVariables,
     );
   }
 

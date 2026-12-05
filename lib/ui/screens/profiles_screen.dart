@@ -6,6 +6,7 @@ import '../../core/models/profile_entry.dart';
 import '../../core/models/telemetry_snapshot.dart';
 import '../../state/app_controller.dart';
 import '../theme/merdian_theme.dart';
+import '../widgets/json_code_viewer.dart';
 import '../widgets/merdian_components.dart';
 
 class ProfilesScreen extends StatefulWidget {
@@ -246,7 +247,9 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
     final initialJson = editableEntry?.hasRawJson == true
         ? editableEntry!.rawSingBoxJson!
         : widget.controller.buildActiveConfigJson();
-    final editorCtrl = TextEditingController(text: initialJson);
+    final editorCtrl = JsonSyntaxEditingController(text: initialJson);
+    // 只读检视默认进入折叠预览；可编辑的原生 JSON 默认仍是编辑模式。
+    var foldPreview = editableEntry == null;
     String? checkStatus;
     bool checkOk = true;
 
@@ -278,16 +281,47 @@ class _ProfilesScreenState extends State<ProfilesScreen> {
               ],
             ),
             content: SizedBox(
-              width: 660,
+              width: 700,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    controller: editorCtrl,
-                    maxLines: 16,
-                    style: MerdianTheme.mono(size: 11.8, color: mc.inkPrimary),
-                  ),
+                  if (editableEntry != null) ...[
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _InspectorModeButton(
+                          label: '折叠预览',
+                          icon: Icons.unfold_more_rounded,
+                          selected: foldPreview,
+                          onTap: () => setModalState(() => foldPreview = true),
+                        ),
+                        _InspectorModeButton(
+                          label: '编辑模式',
+                          icon: Icons.edit_note_rounded,
+                          selected: !foldPreview,
+                          onTap: () => setModalState(() => foldPreview = false),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (foldPreview)
+                    JsonCodeViewer(
+                      json: editorCtrl.text,
+                      maxHeight: 420,
+                      showCopy: true,
+                    )
+                  else
+                    TextField(
+                      controller: editorCtrl,
+                      maxLines: 16,
+                      style: MerdianTheme.mono(
+                        size: 11.8,
+                        color: mc.inkPrimary,
+                      ),
+                    ),
                   if (checkStatus != null) ...[
                     const SizedBox(height: 10),
                     Text(
@@ -837,6 +871,64 @@ class _CardActionState extends State<_CardAction> {
               child: button,
             )
           : button,
+    );
+  }
+}
+
+/// 「折叠预览 / 编辑模式」切换按钮。
+class _InspectorModeButton extends StatelessWidget {
+  const _InspectorModeButton({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final mc = context.mc;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? mc.accentSoft : mc.surface,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(
+              color: selected
+                  ? mc.accent.withValues(alpha: 0.45)
+                  : mc.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 14,
+                color: selected ? mc.accent : mc.inkSecondary,
+              ),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? mc.accent : mc.inkSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
