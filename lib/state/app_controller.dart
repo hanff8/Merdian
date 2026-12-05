@@ -390,6 +390,21 @@ class AppController extends ChangeNotifier {
     _configGroupsCacheKey = '';
   }
 
+  /// 合成配置可能因为节点缺少 `outboundConfig` 而被清空（旧数据、测试与
+  /// golden 的 demo profile），此时配置里的组只剩 `proxy:[direct]`，
+  /// 直接展示会让仪表盘误报「已直连」。只要所有组员与当前节点 tag
+  /// 完全没有交集，就视为配置未包含当前节点，交给旧逻辑按节点合成。
+  List<ProxyGroup> _dropConfigGroupsWithoutNodes(
+    List<ProxyGroup> groups,
+    ProfileEntry profile,
+  ) {
+    if (groups.isEmpty || profile.nodes.isEmpty) return groups;
+    final nodeTags = profile.nodes.map((n) => n.tag).toSet();
+    final hasNodeMember =
+        groups.any((group) => group.all.any(nodeTags.contains));
+    return hasNodeMember ? groups : const [];
+  }
+
   /// 从 [ConfigSynthesizer.synthesize] 的当前生效配置推导策略组。
   ///
   /// 这一路径覆盖导入的 raw JSON、`groupedTemplate` 开关和普通精简配置，
@@ -409,9 +424,12 @@ class AppController extends ChangeNotifier {
       );
       final decoded = jsonDecode(configJson);
       if (decoded is Map) {
-        groups = strategyGroupsFromConfig(
-          Map<String, dynamic>.from(decoded),
-          selectedTag: profile.selectedOutboundTag,
+        groups = _dropConfigGroupsWithoutNodes(
+          strategyGroupsFromConfig(
+            Map<String, dynamic>.from(decoded),
+            selectedTag: profile.selectedOutboundTag,
+          ),
+          profile,
         );
       }
     } catch (_) {

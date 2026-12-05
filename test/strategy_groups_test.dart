@@ -276,5 +276,71 @@ void main() {
       expect(afterSwitch[0].now, 'b');
       expect(identical(first, afterSwitch), isFalse);
     });
+
+    test('节点缺少 outboundConfig 时回退按节点展示', () async {
+      // 旧数据 / golden demo profile 的节点没有 outboundConfig，
+      // ConfigSynthesizer 会把它们过滤掉，合成配置只剩 proxy:[direct]。
+      // 此时必须回退到按 profile.nodes 合成，否则仪表盘会误报直连。
+      final controller = await _initController(
+        profiles: [
+          ProfileEntry(
+            id: 'no-outbound',
+            name: 'no-outbound',
+            kind: ProfileKind.subscription,
+            updatedAt: DateTime(2026, 1, 4),
+            nodes: const [
+              ProxyNode(tag: '香港 01', protocol: 'vless'),
+              ProxyNode(tag: '日本 02', protocol: 'trojan'),
+            ],
+          ),
+        ],
+        activeId: 'no-outbound',
+      );
+
+      final groups = controller.displayGroups;
+      expect(groups.first.name, 'proxy');
+      expect(groups.first.all, containsAll(['香港 01', '日本 02']));
+      expect(groups.first.now, '香港 01');
+    });
+
+    test('节点带 outboundConfig 时仍以配置组为准', () async {
+      final controller = await _initController(
+        profiles: [
+          ProfileEntry(
+            id: 'custom',
+            name: 'custom',
+            kind: ProfileKind.localConfig,
+            updatedAt: DateTime(2026, 1, 5),
+            nodes: const [
+              ProxyNode(
+                tag: 'a',
+                protocol: 'vless',
+                outboundConfig: {'type': 'vless', 'tag': 'a'},
+              ),
+              ProxyNode(
+                tag: 'b',
+                protocol: 'vless',
+                outboundConfig: {'type': 'vless', 'tag': 'b'},
+              ),
+            ],
+            rawSingBoxJson: jsonEncode({
+              'outbounds': [
+                {
+                  'type': 'selector',
+                  'tag': 'custom-group',
+                  'outbounds': ['a', 'b'],
+                },
+                {'type': 'direct', 'tag': 'direct'},
+              ],
+            }),
+          ),
+        ],
+        activeId: 'custom',
+      );
+
+      final groups = controller.displayGroups;
+      expect(groups.single.name, 'custom-group');
+      expect(groups.single.all, ['a', 'b']);
+    });
   });
 }
